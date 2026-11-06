@@ -25,135 +25,20 @@ export const dynamicRoutes: RouteItem[] = [
   {
     path: '/devices',
     name: 'devices',
+    component: () => import('@/views/Devices/index.vue'),
     meta: {
-      isSubMenu: true,
+      isSubMenu: false,
       activeNav: '/devices',
       icon: devicesIcon,
-      title: 'Devices',
+      title: 'Device Center',
       roles: ['Admin', 'Viewer', 'Engineer'],
     },
     children: [
       {
-        path: 'devicesPV',
-        name: 'devicesPV',
-        redirect: '/devices/devicesPV/overview',
-        component: () => import('@/views/Devices/DevicesPV/index.vue'),
-        meta: {
-          title: 'PV',
-          activeNav: '/devices/devicesPV',
-          roles: ['Admin', 'Viewer', 'Engineer'],
-        },
-        children: [
-          {
-            path: 'overview',
-            name: 'devicesPVOverview',
-            component: () => import('@/views/Devices/DevicesPV/PVOverview.vue'),
-            meta: {
-              activeNav: '/devices/devicesPV',
-              roles: ['Admin', 'Viewer', 'Engineer'],
-            },
-          },
-          {
-            path: 'monitoring',
-            name: 'devicesPVMonitoring',
-            component: () => import('@/views/Devices/DevicesPV/PVValueMonitoring.vue'),
-            meta: {
-              activeNav: '/devices/devicesPV',
-              roles: ['Admin', 'Viewer', 'Engineer'],
-            },
-          },
-        ],
-      },
-      {
-        path: 'deviceBattery',
-        name: 'deviceBattery',
-        component: () => import('@/views/Devices/DeviceBattery/index.vue'),
-        redirect: '/devices/deviceBattery/overview',
-        meta: {
-          title: 'Battery',
-          activeNav: '/devices/deviceBattery',
-          roles: ['Admin', 'Viewer', 'Engineer'],
-        },
-        children: [
-          {
-            path: 'overview',
-            name: 'deviceBatteryOverview',
-            component: () => import('@/views/Devices/DeviceBattery/BatteryOverview.vue'),
-            meta: {
-              activeNav: '/devices/deviceBattery',
-              roles: ['Admin', 'Viewer', 'Engineer'],
-            },
-          },
-          {
-            path: 'value',
-            name: 'deviceBatteryValue',
-            component: () => import('@/views/Devices/DeviceBattery/BatteryValue.vue'),
-            meta: {
-              activeNav: '/devices/deviceBattery',
-              roles: ['Admin', 'Viewer', 'Engineer'],
-            },
-          },
-          {
-            path: 'management',
-            name: 'deviceBatteryManagement',
-            component: () => import('@/views/Devices/DeviceBattery/BatteryManagement.vue'),
-            meta: {
-              activeNav: '/devices/deviceBattery',
-              roles: ['Admin', 'Viewer', 'Engineer'],
-            },
-          },
-        ],
-      },
-      {
-        path: 'dieselGenerator',
-        name: 'dieselGenerator',
-        component: () => import('@/views/Devices/DieselGenerator/index.vue'),
-        redirect: '/devices/dieselGenerator/overview',
-        meta: {
-          title: 'Diesel Generator',
-          activeNav: '/devices/dieselGenerator',
-          roles: ['Admin', 'Viewer', 'Engineer'],
-        },
-        children: [
-          {
-            path: 'overview',
-            name: 'dieselGeneratorOverview',
-            component: () => import('@/views/Devices/DieselGenerator/DieselOverview.vue'),
-            meta: {
-              activeNav: '/devices/dieselGenerator',
-              roles: ['Admin', 'Viewer', 'Engineer'],
-            },
-          },
-          {
-            path: 'monitoring',
-            name: 'dieselGeneratorMonitoring',
-            component: () => import('@/views/Devices/DieselGenerator/DieselValueMonitoring.vue'),
-            meta: {
-              activeNav: '/devices/dieselGenerator',
-              roles: ['Admin', 'Viewer', 'Engineer'],
-            },
-          },
-        ],
-      },
-      // {
-      //   path: 'devicePCS',
-      //   name: 'devicePCS',
-      //   component: () => import('@/views/DevicePCS/index.vue'),
-      //   meta: {
-      //     title: 'PCS',
-      //     activeNav: '/devices/devicePCS',
-      //     roles: ['Admin', 'Viewer', 'Engineer'],
-      //   },
-      // },
-      {
-        path: 'devicemeter',
-        name: 'devicemeter',
-        component: () => import('@/views/Devices/DeviceMeter/index.vue'),
-        meta: {
-          title: 'Meter',
-          activeNav: '/devices/devicemeter',
-          roles: ['Admin', 'Viewer', 'Engineer'],
-        },
+        path: ':legacy(.*)*',
+        name: 'devicesLegacy',
+        redirect: '/devices',
+        meta: { activeNav: '/devices', roles: ['Admin', 'Viewer', 'Engineer'] },
       },
     ],
   },
