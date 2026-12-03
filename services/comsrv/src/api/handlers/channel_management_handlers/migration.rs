@@ -188,15 +188,8 @@ pub(super) async fn change_channel_id<R: Rtdb + 'static>(
         tracing::warn!("Routing cache reload failed: {}", e);
     }
     // 9b. Rebuild SHM for channel structure change (new channel points)
-    if let Some(handle) = manager.shm_handle() {
-        match voltage_rtdb_shm::ChannelPointCounts::load_from_db(&state.sqlite_pool).await {
-            Ok(cp) => {
-                if let Err(e) = handle.rebuild(&cp) {
-                    tracing::warn!("SHM rebuild after migration failed: {}", e);
-                }
-            },
-            Err(e) => tracing::warn!("Failed to load channel points for SHM rebuild: {}", e),
-        }
+    if let Err(error) = manager.refresh_shm_layout().await {
+        tracing::warn!("SHM rebuild after migration failed: {}", error);
     }
 
     // 10. Create and connect new channel (if enabled)

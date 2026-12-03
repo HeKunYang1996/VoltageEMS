@@ -83,6 +83,9 @@ pub async fn set_channel_enabled_handler<R: Rtdb>(
 
         // Direct access without RwLock (lock-free)
         let manager = &state.channel_manager;
+        manager.refresh_shm_layout().await.map_err(|e| {
+            AppError::internal_error(format!("Failed to refresh shared memory: {e}"))
+        })?;
         match manager.create_channel(Arc::new(config)).await {
             Ok(entry) => {
                 // Trigger asynchronous connection in background
@@ -264,6 +267,10 @@ pub async fn delete_channel_handler<R: Rtdb>(
         if let Err(e) = manager.remove_channel(id).await {
             tracing::warn!("Ch{} runtime remove: {}", id, e);
         }
+    }
+
+    if let Err(error) = state.channel_manager.refresh_shm_layout().await {
+        tracing::error!("Ch{} deleted, but SHM layout refresh failed: {}", id, error);
     }
 
     tracing::info!("Ch{} deleted", id);

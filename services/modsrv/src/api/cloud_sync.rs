@@ -50,7 +50,7 @@ pub struct InstanceTopology {
                 "data": {
                     "version": "1.0.0",
                     "instances": [
-                        {"id": 1, "name": "pv_001", "product": "pv_inverter", "parent_id": null, "properties": {}}
+                        {"id": 1, "name": "pv_001", "product": "Three_Phase_AC_Inverter", "parent_id": null, "properties": {}}
                     ]
                 }
             })

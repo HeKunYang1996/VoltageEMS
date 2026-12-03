@@ -116,6 +116,18 @@ impl ShmDispatch {
         self.notifier.get().is_some()
     }
 
+    /// Check connectivity separately from the existence of the notifier object.
+    pub async fn is_notifier_connected(&self) -> bool {
+        let Some(notifier) = self.notifier.get() else {
+            return false;
+        };
+        tokio::time::timeout(std::time::Duration::from_millis(100), async {
+            notifier.lock().await.check_connection().await
+        })
+        .await
+        .unwrap_or(false)
+    }
+
     /// Get the rebuild trigger for spawning a background rebuild task.
     pub fn rebuild_trigger(&self) -> Arc<tokio::sync::Notify> {
         Arc::clone(&self.rebuild_trigger)
@@ -157,6 +169,7 @@ impl ActionDispatch for ShmDispatch {
                 "SHM action mirror miss for ch={} pt={} point={}",
                 ctx.target_channel_id, ctx.target_point_type, ctx.target_point_id
             );
+            self.rebuild_trigger.notify_one();
             return DispatchOutcome::MirrorMiss {
                 reason: "SHM action slot missing",
             };

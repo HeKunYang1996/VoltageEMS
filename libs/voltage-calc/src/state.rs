@@ -219,7 +219,7 @@ pub struct RateOfChangeState {
 
 /// Period delta function state
 ///
-/// Tracks the snapshot value at the start of each period (daily, weekly, monthly, quarterly)
+/// Tracks the snapshot value at the start of each period (daily, weekly, monthly, quarterly, yearly)
 /// to calculate the delta (change) within the current period.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PeriodDeltaState {

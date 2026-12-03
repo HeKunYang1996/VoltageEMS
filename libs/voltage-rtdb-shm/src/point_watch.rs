@@ -83,6 +83,17 @@ impl PointWatchSignaler {
         (signaler, handle)
     }
 
+    /// Share the drain task and subscription bitmap with a new layout's slot index.
+    pub(crate) fn with_reverse_index(&self, reverse_index: Arc<ReverseSlotIndex>) -> Self {
+        Self {
+            subs: Arc::clone(&self.subs),
+            reverse_index,
+            tx: self.tx.clone(),
+            dropped_count: Arc::clone(&self.dropped_count),
+            producer_id: self.producer_id,
+        }
+    }
+
     /// Create a no-op signaler for tests (no drain task, no UDS).
     #[cfg(test)]
     pub fn new_for_test(

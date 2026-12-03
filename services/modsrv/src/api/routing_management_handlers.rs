@@ -10,15 +10,17 @@ use axum::{
     extract::{Path, State},
     response::Json,
 };
-use common::SuccessResponse;
+use common::{AppError, SuccessResponse};
 use serde_json::json;
 use std::sync::Arc;
 
 use crate::app_state::AppState;
-use crate::dto::{PointType, RoutingRequest};
+use crate::dto::{InstanceRoutingUpdate, PointType, RoutingRequest};
 use crate::error::ModSrvError;
 use crate::routing_loader::{ActionRoutingRow, MeasurementRoutingRow};
 use voltage_rtdb::Rtdb;
+
+use super::routing_batch;
 
 /// Create a new routing for an instance
 ///
@@ -208,19 +210,21 @@ pub async fn create_instance_routing(
 /// - Points in the request: created if not exists, updated if exists
 /// - Points NOT in the request: remain unchanged (not deleted)
 ///
-/// Uses a transaction to ensure atomic operation.
+/// The legacy array updates routings only. An object can also replace the
+/// instance enum values in the same transaction. Invalid object updates
+/// return field-specific business errors without saving any of the changes.
 #[utoipa::path(
     put,
     path = "/api/instances/{id}/routing",
     params(
         ("id" = u16, Path, description = "Instance ID")
     ),
-    request_body = [crate::dto::RoutingRequest],
+    request_body = InstanceRoutingUpdate,
     responses(
         (status = 200, description = "Routings updated", body = serde_json::Value,
             example = json!({"message": "Updated 5 routings"})
         ),
-        (status = 400, description = "Validation errors"),
+        (status = 422, description = "Validation errors (object requests include error.field_errors)"),
         (status = 500, description = "Transaction error")
     ),
     tag = "modsrv"
@@ -228,7 +232,22 @@ pub async fn create_instance_routing(
 pub async fn update_instance_routing(
     State(state): State<Arc<AppState>>,
     Path(id): Path<u32>,
-    Json(routings): Json<Vec<RoutingRequest>>,
+    Json(update): Json<InstanceRoutingUpdate>,
+) -> Result<Json<SuccessResponse<serde_json::Value>>, AppError> {
+    match update {
+        InstanceRoutingUpdate::Legacy(routings) => update_legacy_routing(&state, id, routings)
+            .await
+            .map_err(Into::into),
+        InstanceRoutingUpdate::Batch(update) => {
+            routing_batch::update_routing_with_enums(&state, id, update).await
+        },
+    }
+}
+
+async fn update_legacy_routing(
+    state: &AppState,
+    id: u32,
+    routings: Vec<RoutingRequest>,
 ) -> Result<Json<SuccessResponse<serde_json::Value>>, ModSrvError> {
     // Begin transaction
     let mut tx = match state.instance_manager.pool.begin().await {
@@ -271,24 +290,7 @@ pub async fn update_instance_routing(
         // Handle unbind routing: when channel_id is None, DELETE instead of UPSERT
         // This supports: null, "", or omitted field → None → DELETE
         if routing.channel_id.is_none() {
-            let result = match routing_type {
-                PointType::Measurement => sqlx::query(
-                    "DELETE FROM measurement_routing WHERE instance_id = ? AND measurement_id = ?",
-                )
-                .bind(id)
-                .bind(routing.point_id)
-                .execute(&mut *tx)
-                .await,
-                PointType::Action => {
-                    sqlx::query(
-                        "DELETE FROM action_routing WHERE instance_id = ? AND action_id = ?",
-                    )
-                    .bind(id)
-                    .bind(routing.point_id)
-                    .execute(&mut *tx)
-                    .await
-                },
-            };
+            let result = write_routing(&mut tx, id, &routing).await;
 
             match result {
                 Ok(_) => {
@@ -352,57 +354,7 @@ pub async fn update_instance_routing(
             },
         }
 
-        // UPSERT into appropriate table based on routing type (M or A)
-        let result = match routing_type {
-            PointType::Measurement => {
-                sqlx::query(
-                    r#"
-                    INSERT INTO measurement_routing
-                    (instance_id, instance_name, channel_id, channel_type, channel_point_id,
-                     measurement_id, enabled)
-                    VALUES (?, (SELECT instance_name FROM instances WHERE instance_id = ?), ?, ?, ?, ?, true)
-                    ON CONFLICT(instance_id, measurement_id) DO UPDATE SET
-                        channel_id = excluded.channel_id,
-                        channel_type = excluded.channel_type,
-                        channel_point_id = excluded.channel_point_id,
-                        instance_name = excluded.instance_name,
-                        enabled = true
-                    "#,
-                )
-                .bind(id)
-                .bind(id)
-                .bind(routing.channel_id)
-                .bind(routing.four_remote.map(|fr| fr.as_str()))
-                .bind(routing.channel_point_id)
-                .bind(routing.point_id)
-                .execute(&mut *tx)
-                .await
-            },
-            PointType::Action => {
-                sqlx::query(
-                    r#"
-                    INSERT INTO action_routing
-                    (instance_id, instance_name, action_id, channel_id, channel_type,
-                     channel_point_id, enabled)
-                    VALUES (?, (SELECT instance_name FROM instances WHERE instance_id = ?), ?, ?, ?, ?, true)
-                    ON CONFLICT(instance_id, action_id) DO UPDATE SET
-                        channel_id = excluded.channel_id,
-                        channel_type = excluded.channel_type,
-                        channel_point_id = excluded.channel_point_id,
-                        instance_name = excluded.instance_name,
-                        enabled = true
-                    "#,
-                )
-                .bind(id)
-                .bind(id)
-                .bind(routing.point_id)
-                .bind(routing.channel_id)
-                .bind(routing.four_remote.map(|fr| fr.as_str()))
-                .bind(routing.channel_point_id)
-                .execute(&mut *tx)
-                .await
-            },
-        };
+        let result = write_routing(&mut tx, id, &routing).await;
 
         if result.is_ok() {
             success_count += 1;
@@ -419,38 +371,7 @@ pub async fn update_instance_routing(
             )));
         }
 
-        // Now that SQL state is durable, clear Redis fields for each unbind.
-        // Best-effort: HDEL errors are logged but do not fail the request —
-        // the SQL row is authoritative, and the next routing reload sweeps
-        // any drift on inst:{id}:M / :A.
-        let keyspace = voltage_model::KeySpaceConfig::production_cached();
-        let rtdb = &state.instance_manager.rtdb;
-        for (routing_type, point_id) in pending_unbinds {
-            let (val_key, ts_key) = match routing_type {
-                PointType::Measurement => (
-                    keyspace.instance_measurement_key(id),
-                    keyspace.instance_measurement_ts_key(id),
-                ),
-                PointType::Action => (
-                    keyspace.instance_action_key(id),
-                    keyspace.instance_action_ts_key(id),
-                ),
-            };
-            let field = point_id.to_string();
-            for k in [&val_key, &ts_key] {
-                if let Err(e) = rtdb.hash_del(k, &field).await {
-                    tracing::warn!("Redis HDEL on unbind {}:{}: {}", k, field, e);
-                }
-            }
-        }
-
-        state
-            .instance_manager
-            .refresh_routing()
-            .await
-            .map_err(|e| {
-                ModSrvError::InternalError(format!("Failed to refresh routing after update: {}", e))
-            })?;
+        refresh_after_routing_update(state, id, pending_unbinds).await?;
 
         Ok(Json(SuccessResponse::new(json!({
             "message": format!("Updated {} routings", success_count)
@@ -464,6 +385,87 @@ pub async fn update_instance_routing(
             errors
         )))
     }
+}
+
+pub(super) async fn write_routing(
+    db: &mut sqlx::SqliteConnection,
+    instance_id: u32,
+    routing: &RoutingRequest,
+) -> Result<(), sqlx::Error> {
+    let (table, point_column) = match routing.point_type {
+        PointType::Measurement => ("measurement_routing", "measurement_id"),
+        PointType::Action => ("action_routing", "action_id"),
+    };
+    if routing.channel_id.is_none() {
+        sqlx::query(&format!(
+            "DELETE FROM {table} WHERE instance_id = ? AND {point_column} = ?"
+        ))
+        .bind(instance_id)
+        .bind(routing.point_id)
+        .execute(db)
+        .await?;
+    } else {
+        sqlx::query(&format!(
+            "INSERT INTO {table}
+             (instance_id, instance_name, channel_id, channel_type, channel_point_id, {point_column}, enabled)
+             VALUES (?, (SELECT instance_name FROM instances WHERE instance_id = ?), ?, ?, ?, ?, true)
+             ON CONFLICT(instance_id, {point_column}) DO UPDATE SET
+                channel_id = excluded.channel_id,
+                channel_type = excluded.channel_type,
+                channel_point_id = excluded.channel_point_id,
+                instance_name = excluded.instance_name,
+                enabled = true"
+        ))
+        .bind(instance_id)
+        .bind(instance_id)
+        .bind(routing.channel_id)
+        .bind(routing.four_remote.map(|kind| kind.as_str()))
+        .bind(routing.channel_point_id)
+        .bind(routing.point_id)
+        .execute(db)
+        .await?;
+    }
+    Ok(())
+}
+
+pub(super) async fn refresh_after_routing_update(
+    state: &AppState,
+    id: u32,
+    pending_unbinds: Vec<(PointType, u32)>,
+) -> Result<(), ModSrvError> {
+    // Now that SQL state is durable, clear Redis fields for each unbind.
+    // Best-effort: HDEL errors are logged but do not fail the request —
+    // the SQL row is authoritative, and the next routing reload sweeps
+    // any drift on inst:{id}:M / :A.
+    let keyspace = voltage_model::KeySpaceConfig::production_cached();
+    let rtdb = &state.instance_manager.rtdb;
+    for (routing_type, point_id) in pending_unbinds {
+        let (val_key, ts_key) = match routing_type {
+            PointType::Measurement => (
+                keyspace.instance_measurement_key(id),
+                keyspace.instance_measurement_ts_key(id),
+            ),
+            PointType::Action => (
+                keyspace.instance_action_key(id),
+                keyspace.instance_action_ts_key(id),
+            ),
+        };
+        let field = point_id.to_string();
+        for k in [&val_key, &ts_key] {
+            if let Err(e) = rtdb.hash_del(k, &field).await {
+                tracing::warn!("Redis HDEL on unbind {}:{}: {}", k, field, e);
+            }
+        }
+    }
+
+    state
+        .instance_manager
+        .refresh_routing()
+        .await
+        .map_err(|e| {
+            ModSrvError::InternalError(format!("Failed to refresh routing after update: {}", e))
+        })?;
+    Ok(())
 }
 
 /// Delete all C2M and M2C routings for an instance.

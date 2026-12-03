@@ -4,15 +4,16 @@
 //! supporting various data types with Little-Endian byte ordering
 
 use crate::protocols::adapters::can::config::{CanDataType, CanPoint};
-use crate::protocols::core::data::Value;
+use crate::protocols::core::data::{DataBatch, DataPoint, Value};
 use crate::protocols::core::error::{GatewayError, Result};
 
 use std::collections::HashMap;
+use voltage_model::PointType;
 
 /// Point mapping manager
 pub struct PointManager {
-    /// All points indexed by point_id
-    points: HashMap<u32, CanPoint>,
+    /// Point IDs are unique within each point type.
+    points: HashMap<(PointType, u32), CanPoint>,
 }
 
 impl PointManager {
@@ -25,39 +26,34 @@ impl PointManager {
 
     /// Add a point to the manager
     pub fn add_point(&mut self, point: CanPoint) {
-        self.points.insert(point.point_id, point);
+        self.points
+            .insert((point.point_type, point.point_id), point);
     }
 
-    /// Get all point IDs for SlotStore initialization.
-    pub fn point_ids(&self) -> Vec<u32> {
-        self.points.keys().copied().collect()
+    /// Get all typed point IDs for cache initialization.
+    pub fn point_ids(&self) -> impl Iterator<Item = (PointType, u32)> + '_ {
+        self.points.keys().copied()
     }
 
-    /// Apply mappings to decode CAN frames into data points
-    ///
-    /// Returns a HashMap of point_id -> Value for successfully decoded points.
-    /// Quality is always Good for decoded values (no bad quality from CAN decode).
-    pub fn apply_mappings(
-        &self,
-        frame_cache: &super::config::CanFrameCache,
-    ) -> Result<HashMap<u32, Value>> {
-        let mut result = HashMap::with_capacity(self.points.len());
+    /// Decode available CAN frames, retaining each point's configured type.
+    pub fn apply_mappings(&self, frame_cache: &super::config::CanFrameCache) -> DataBatch {
+        let mut batch = DataBatch::with_capacity(self.points.len());
 
-        for (point_id, point) in &self.points {
+        for (&(point_type, point_id), point) in &self.points {
             if let Some(frame_data) = frame_cache.get(point.can_id) {
                 match decode_point(point, frame_data) {
                     Ok(value) => {
-                        result.insert(*point_id, value);
+                        batch.add(DataPoint::new(point_id, point_type, value));
                     },
                     Err(_e) => {
                         #[cfg(feature = "tracing-support")]
-                        tracing::warn!("Failed to decode point {}: {}", point_id, _e);
+                        tracing::warn!(?point_type, point_id, "Failed to decode CAN point: {_e}");
                     },
                 }
             }
         }
 
-        Ok(result)
+        batch
     }
 }
 

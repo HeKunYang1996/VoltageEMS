@@ -173,14 +173,14 @@ async fn test_create_hybrid_inverter_with_own_points() {
         .create_instance(CreateInstanceRequest {
             instance_id: Some(1003),
             instance_name: "hybrid_inverter_01".to_string(),
-            product_name: "Hybrid_Inverter".to_string(),
+            product_name: "Three_Phase_Hybrid_Inverter".to_string(),
             parent_id: Some(station_id),
             properties: HashMap::new(),
         })
         .await
-        .expect("Hybrid_Inverter should create an instance");
+        .expect("Three_Phase_Hybrid_Inverter should create an instance");
 
-    assert_eq!(instance.measurement_mappings.unwrap().len(), 15);
+    assert_eq!(instance.measurement_mappings.unwrap().len(), 34);
     assert_eq!(instance.action_mappings.unwrap().len(), 4);
 }
 
@@ -198,12 +198,12 @@ async fn test_create_instance_with_properties() {
     // at the schema level since v5.
     let mut properties = HashMap::new();
     properties.insert("Max Power".to_string(), serde_json::json!(5000.0));
-    properties.insert("Max Voltage".to_string(), serde_json::json!(800));
+    properties.insert("Rated AC Voltage".to_string(), serde_json::json!(800));
 
     let req = CreateInstanceRequest {
         instance_id: Some(2001),
         instance_name: "pcs_unit_01".to_string(),
-        product_name: "PCS".to_string(),
+        product_name: "Three_Phase_PCS".to_string(),
         parent_id: Some(ess_id),
         properties,
     };
@@ -218,7 +218,7 @@ async fn test_create_instance_with_properties() {
         &serde_json::json!(5000.0)
     );
     assert_eq!(
-        instance.core.properties.get("Max Voltage").unwrap(),
+        instance.core.properties.get("Rated AC Voltage").unwrap(),
         &serde_json::json!(800)
     );
 
@@ -245,28 +245,43 @@ async fn test_load_instance_points_returns_properties() {
     let manager = InstanceManager::new(pool, rtdb, routing_cache, product_loader, noop_dispatch());
     let ess_id = setup_hierarchy(&manager).await;
 
-    // PCS product declares 6 property templates: "Max Power", "Max Voltage",
-    // "Max Current AC", "Max Current DC", "Rated Frequency", "Conversion Efficiency".
-    // Set values for two of them; the rest should come back with no `value`.
+    // Set two of the three-phase PCS property values and leave the others unset.
+    // Unset entries should come back with no `value`.
     let mut properties = HashMap::new();
     properties.insert("Max Power".to_string(), serde_json::json!(5000.0));
-    properties.insert("Max Voltage".to_string(), serde_json::json!(800));
+    properties.insert("Rated AC Voltage".to_string(), serde_json::json!(800));
 
     manager
         .create_instance(CreateInstanceRequest {
             instance_id: Some(4001),
             instance_name: "pcs_with_props".to_string(),
-            product_name: "PCS".to_string(),
+            product_name: "Three_Phase_PCS".to_string(),
             parent_id: Some(ess_id),
             properties,
         })
         .await
         .expect("create PCS instance");
 
-    let (_m, _a, props) = manager
+    let (measurements, actions, props) = manager
         .load_instance_points(4001)
         .await
         .expect("load_instance_points should succeed");
+
+    let daily = measurements
+        .iter()
+        .find(|point| point.measurement_id == 202)
+        .unwrap();
+    assert_eq!(
+        daily
+            .attr
+            .as_ref()
+            .and_then(|attr| attr.monitor_visible.as_deref()),
+        Some("false")
+    );
+    let start = actions.iter().find(|point| point.action_id == 1).unwrap();
+    assert_eq!(start.value_type, "enum");
+    assert_eq!(start.enum_data[0].label, "Start");
+    assert_eq!(start.enum_data[0].value, "");
 
     // All 6 PCS templates should be present, in template order
     assert_eq!(props.len(), 6, "PCS has 6 property templates");
@@ -280,14 +295,14 @@ async fn test_load_instance_points_returns_properties() {
     assert_eq!(max_power.value, Some(serde_json::json!(5000.0)));
 
     let max_voltage = by_name
-        .get("Max Voltage")
-        .expect("Max Voltage template present");
+        .get("Rated AC Voltage")
+        .expect("Rated AC Voltage template present");
     assert_eq!(max_voltage.value, Some(serde_json::json!(800)));
 
     // Unset property: template metadata present, value absent
     let max_current_ac = by_name
-        .get("Max Current AC")
-        .expect("Max Current AC template present");
+        .get("Rated Frequency")
+        .expect("Rated Frequency template present");
     assert!(
         max_current_ac.value.is_none(),
         "unset property must omit value, got {:?}",
@@ -311,7 +326,7 @@ async fn test_upsert_single_property_writes_to_dedicated_table() {
         .create_instance(CreateInstanceRequest {
             instance_id: Some(5001),
             instance_name: "pcs_single_prop".to_string(),
-            product_name: "PCS".to_string(),
+            product_name: "Three_Phase_PCS".to_string(),
             parent_id: Some(ess_id),
             properties: HashMap::new(),
         })
@@ -324,6 +339,7 @@ async fn test_upsert_single_property_writes_to_dedicated_table() {
         .await
         .expect("upsert succeeds");
     assert_eq!(updated.name, "Max Power");
+    assert_eq!(updated.value_type, "number");
     assert_eq!(updated.value, Some(serde_json::json!(7500)));
 
     // The row landed in the dedicated table
@@ -365,7 +381,7 @@ async fn test_upsert_single_property_rejects_unknown_id() {
         .create_instance(CreateInstanceRequest {
             instance_id: Some(5002),
             instance_name: "pcs_bad_prop".to_string(),
-            product_name: "PCS".to_string(),
+            product_name: "Three_Phase_PCS".to_string(),
             parent_id: Some(ess_id),
             properties: HashMap::new(),
         })
@@ -402,7 +418,7 @@ async fn test_delete_single_property_removes_row() {
         .create_instance(CreateInstanceRequest {
             instance_id: Some(5003),
             instance_name: "pcs_del_prop".to_string(),
-            product_name: "PCS".to_string(),
+            product_name: "Three_Phase_PCS".to_string(),
             parent_id: Some(ess_id),
             properties: props,
         })
@@ -502,7 +518,7 @@ async fn test_list_instances_all() {
     let req2 = CreateInstanceRequest {
         instance_id: Some(1002),
         instance_name: "pcs_01".to_string(),
-        product_name: "PCS".to_string(),
+        product_name: "Three_Phase_PCS".to_string(),
         parent_id: Some(ess_id),
         properties: HashMap::new(),
     };
@@ -555,7 +571,7 @@ async fn test_list_instances_by_product() {
         .create_instance(CreateInstanceRequest {
             instance_id: Some(2001),
             instance_name: "pcs_instance_01".to_string(),
-            product_name: "PCS".to_string(),
+            product_name: "Three_Phase_PCS".to_string(),
             parent_id: Some(ess_id),
             properties: HashMap::new(),
         })

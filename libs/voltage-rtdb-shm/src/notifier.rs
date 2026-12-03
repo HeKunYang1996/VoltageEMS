@@ -24,9 +24,6 @@ use voltage_model::PointType;
 
 use crate::notification::ShmNotification;
 
-/// Default UDS path
-pub const DEFAULT_UDS_PATH: &str = "/tmp/voltage-m2c.sock";
-
 /// UDS notification result
 ///
 /// Provides detailed send status, allowing callers to take action based on the result.
@@ -152,9 +149,19 @@ impl ShmNotifier {
         }
     }
 
-    /// Connect using the default path
-    pub async fn connect_default() -> io::Result<Self> {
-        Self::connect(DEFAULT_UDS_PATH).await
+    /// Check the notification connection without sending a command.
+    pub(crate) async fn check_connection(&mut self) -> bool {
+        if let Some(stream) = &self.stream {
+            // The listener only reads. EOF indicates a closed peer.
+            match stream.try_read(&mut [0; 1]) {
+                Ok(0) => {},
+                Err(error) if error.kind() != io::ErrorKind::WouldBlock => {},
+                _ => return true,
+            }
+            self.stream = None;
+        }
+        self.try_reconnect().await;
+        self.stream.is_some()
     }
 
     /// Create a disabled notifier (for testing or scenarios that don't need notifications)
@@ -335,6 +342,31 @@ mod tests {
 
         // Connection failed, but returns a disabled notifier instead of an error
         assert!(!notifier.is_connected());
+    }
+
+    #[tokio::test]
+    async fn connection_check_recovers_and_detects_closed_peer() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("m2c.sock");
+        let mut notifier = ShmNotifier::connect(&path).await.unwrap();
+        assert!(!notifier.check_connection().await);
+
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        notifier.last_connect_attempt = None;
+        assert!(notifier.check_connection().await);
+        let (peer, _) = listener.accept().await.unwrap();
+        drop(listener);
+        drop(peer);
+        std::fs::remove_file(&path).unwrap();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            notifier.stream.as_ref().unwrap().readable(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        assert!(!notifier.check_connection().await);
     }
 
     #[tokio::test]

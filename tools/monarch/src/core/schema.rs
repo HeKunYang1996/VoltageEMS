@@ -11,8 +11,9 @@ use tracing::{info, warn};
 // Import DDL constants from common (shared schema definitions)
 use common::test_utils::schema::{
     ACTION_ROUTING_TABLE, ADJUSTMENT_POINTS_TABLE, CHANNEL_TEMPLATES_TABLE, CHANNELS_TABLE,
-    CONTROL_POINTS_TABLE, INSTANCE_PROPERTIES_TABLE, INSTANCES_TABLE, MEASUREMENT_ROUTING_TABLE,
-    SERVICE_CONFIG_TABLE, SIGNAL_POINTS_TABLE, SYNC_METADATA_TABLE, TELEMETRY_POINTS_TABLE,
+    CONTROL_POINTS_TABLE, INSTANCE_ACTION_ENUMS_TABLE, INSTANCE_MEASUREMENT_ENUMS_TABLE,
+    INSTANCE_PROPERTIES_TABLE, INSTANCES_TABLE, MEASUREMENT_ROUTING_TABLE, SERVICE_CONFIG_TABLE,
+    SIGNAL_POINTS_TABLE, SYNC_METADATA_TABLE, TELEMETRY_POINTS_TABLE,
 };
 
 use super::file_utils;
@@ -864,6 +865,12 @@ pub async fn init_database(db_path: impl AsRef<Path>) -> Result<()> {
 
     // === Instance tables ===
     sqlx::query(INSTANCES_TABLE).execute(&pool).await?;
+    sqlx::query(INSTANCE_MEASUREMENT_ENUMS_TABLE)
+        .execute(&pool)
+        .await?;
+    sqlx::query(INSTANCE_ACTION_ENUMS_TABLE)
+        .execute(&pool)
+        .await?;
     sqlx::query(MEASUREMENT_ROUTING_TABLE)
         .execute(&pool)
         .await?;

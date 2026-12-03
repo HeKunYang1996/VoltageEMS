@@ -29,9 +29,21 @@ pub struct PointDef {
     /// Enumerated values, when the point uses a closed string vocabulary.
     #[serde(default)]
     pub options: Vec<String>,
+    #[serde(rename = "enumData", default, skip_serializing_if = "Vec::is_empty")]
+    pub enum_data: Vec<EnumOption>,
     /// Optional point-local presentation metadata.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attr: Option<PointAttributes>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EnumOption {
+    pub key: String,
+    pub label: String,
+    #[serde(default)]
+    pub value: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
 }
 
 /// Point-local metadata defined by the product contract.
@@ -40,6 +52,20 @@ pub struct PointAttributes {
     /// The string value `"true"` marks a Measure point for default display.
     #[serde(rename = "isDisplay", default, skip_serializing_if = "Option::is_none")]
     pub is_display: Option<String>,
+    /// String "false" hides the point in monitoring views.
+    #[serde(
+        rename = "monitorVisible",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub monitor_visible: Option<String>,
+    /// Optional presentation group, independent of the point's ID and value.
+    #[serde(
+        rename = "displayGroup",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub display_group: Option<String>,
 }
 
 /// One product-level topology connection group.
@@ -66,6 +92,13 @@ pub struct TopologyDefinition {
 pub struct BuiltinProduct {
     /// Product name (unique identifier)
     pub name: String,
+    #[serde(
+        rename = "displayName",
+        alias = "display_name",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub display_name: Option<String>,
     /// Product classification used for catalog grouping and cloud routing.
     #[serde(rename = "type")]
     pub product_type: String,
@@ -380,18 +413,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_builtin_products_loaded() {
-        let products = get_builtin_products();
-        assert!(!products.is_empty(), "Should have built-in products");
-    }
-
-    #[test]
     fn test_get_product_by_name() {
         let battery = get_builtin_product("Battery").expect("Battery should exist");
         assert_eq!(battery.name, "Battery");
-        assert_eq!(battery.product_type, "ESS");
         let topology = battery.topology.as_ref().expect("Battery topology");
-        assert_eq!(topology.connections[0].products, ["Hybrid_Inverter", "PCS"]);
+        assert_eq!(
+            topology.connections[0].products,
+            [
+                "Single_Phase_Hybrid_Inverter",
+                "Three_Phase_Hybrid_Inverter",
+                "Three_Phase_PCS",
+                "Single_Phase_PCS"
+            ]
+        );
         assert_eq!(topology.connections[0].min, 1);
         assert_eq!(topology.connections[0].max, None);
         assert!(!battery.measurements.is_empty());
@@ -408,67 +442,75 @@ mod tests {
     fn test_product_capabilities() {
         let station = get_builtin_product("Station").expect("Station should exist");
         assert!(station.topology.is_none());
-        assert!(get_builtin_product("ESS").is_none());
-        assert!(get_builtin_product("Distribution_Board").is_none());
 
-        let hybrid = get_builtin_product("Hybrid_Inverter").expect("Hybrid_Inverter");
-        assert_eq!(hybrid.properties.len(), 9);
-        assert_eq!(hybrid.measurements.len(), 15);
+        let hybrid = get_builtin_product("Three_Phase_Hybrid_Inverter")
+            .expect("Three_Phase_Hybrid_Inverter");
+        assert_eq!(hybrid.properties.len(), 8);
+        assert_eq!(hybrid.measurements.len(), 34);
         assert_eq!(hybrid.actions.len(), 4);
         assert_eq!(hybrid.topology.as_ref().unwrap().connections.len(), 3);
 
-        let meter = get_builtin_product("Meter").expect("Meter");
+        let meter = get_builtin_product("Three_Phase_Meter").expect("Meter");
         assert!(meter.topology.is_some());
     }
 
     #[test]
     fn test_product_catalog_types() {
-        assert_eq!(
-            get_builtin_product("Station").unwrap().product_type,
-            "Station"
-        );
-        assert_eq!(get_builtin_product("Battery").unwrap().product_type, "ESS");
-        assert_eq!(get_builtin_product("Meter").unwrap().product_type, "Meter");
+        for (name, product_type) in [
+            ("Station", "Station"),
+            ("Env", "Environment"),
+            ("Battery", "Battery"),
+            ("Single_Phase_PCS", "PCS"),
+            ("Three_Phase_PCS", "PCS"),
+            ("Single_Phase_AC_Inverter", "AC_Inverter"),
+            ("Three_Phase_AC_Inverter", "AC_Inverter"),
+            ("Single_Phase_Hybrid_Inverter", "Hybrid_Inverter"),
+            ("Three_Phase_Hybrid_Inverter", "Hybrid_Inverter"),
+            ("Single_Phase_Diesel", "Diesel"),
+            ("Three_Phase_Diesel", "Diesel"),
+            ("PV_Group", "PV"),
+            ("Single_Phase_Meter", "Meter"),
+            ("Three_Phase_Meter", "Meter"),
+            ("Single_Phase_Load", "Load"),
+            ("Three_Phase_Load", "Load"),
+        ] {
+            let product = get_builtin_product(name).unwrap_or_else(|| panic!("Missing {name}"));
+            assert_eq!(product.product_type, product_type, "{name}");
+        }
     }
 
     #[test]
-    fn test_product_count_and_removed_placeholders() {
-        assert_eq!(get_builtin_products().len(), 13);
+    fn test_pv_group_catalog_measurements() {
+        let pv = get_builtin_product("PV_Group").expect("PV_Group should exist");
+        assert!(pv.actions.is_empty());
+        assert!(pv.measurements.iter().all(|point| point.id != 1));
+        for (id, name, unit) in [(103, "DC Voltage", "V"), (104, "DC Current", "A")] {
+            let point = pv.measurements.iter().find(|point| point.id == id).unwrap();
+            assert_eq!((point.name.as_str(), point.unit.as_str()), (name, unit));
+            assert_eq!(point.value_type, "number");
+        }
+    }
+
+    #[test]
+    fn test_removed_placeholders_are_absent() {
         for removed in ["ESS", "Load", "Generator", "Inverter", "Distribution_Board"] {
             assert!(!product_exists(removed));
         }
     }
 
     #[test]
-    fn test_product_exists() {
-        assert!(product_exists("Battery"));
-        assert!(product_exists("PCS"));
-        assert!(!product_exists("NonExistent"));
-    }
+    fn test_product_library_uses_builtins_without_external_catalog() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let missing = temp.path().join("missing");
+        let builtin = ProductLibrary::builtin_only();
+        let expected = builtin.names();
 
-    // ========== ProductLibrary Tests ==========
-
-    #[test]
-    fn test_product_library_builtin_only() {
-        let lib = ProductLibrary::builtin_only();
-        assert!(lib.len() >= 10);
-        assert!(lib.exists("Battery"));
-        assert!(lib.exists("PCS"));
-        assert!(!lib.exists("CustomDevice"));
-        assert!(!lib.is_empty());
-    }
-
-    #[test]
-    fn test_product_library_load_no_dir() -> anyhow::Result<()> {
-        let lib = ProductLibrary::load(None)?;
-        assert!(lib.len() >= 10);
-        Ok(())
-    }
-
-    #[test]
-    fn test_product_library_load_nonexistent_dir() -> anyhow::Result<()> {
-        let lib = ProductLibrary::load(Some(Path::new("/nonexistent/path")))?;
-        assert!(lib.len() >= 10); // Falls back to built-in only
+        for dir in [None, Some(missing.as_path())] {
+            let library = ProductLibrary::load(dir)?;
+            assert!(!library.is_empty());
+            assert_eq!(library.len(), builtin.len());
+            assert_eq!(library.names(), expected);
+        }
         Ok(())
     }
 
@@ -481,7 +523,7 @@ mod tests {
         let custom_battery = r#"{
             "name": "Battery",
             "type": "ESS",
-            "topology": {"connections": [{"products": ["Hybrid_Inverter", "PCS"], "min": 1, "max": 1}]},
+            "topology": {"connections": [{"products": ["Single_Phase_Hybrid_Inverter", "Three_Phase_Hybrid_Inverter", "Three_Phase_PCS", "Single_Phase_PCS"], "min": 1, "max": 1}]},
             "M": [{"id": 1, "name": "CustomVoltage", "unit": "V", "attr": {"isDisplay": "true"}}],
             "A": [],
             "P": []
@@ -489,7 +531,7 @@ mod tests {
         std::fs::write(products_dir.join("Battery.json"), custom_battery)?;
 
         let lib = ProductLibrary::load(Some(products_dir))?;
-        assert!(lib.len() >= 10); // Same count (override, not add)
+        assert_eq!(lib.len(), get_builtin_products().len());
 
         let battery = lib.get("Battery").context("Battery not found")?;
         assert_eq!(battery.measurements.len(), 1);
@@ -521,14 +563,6 @@ mod tests {
         let wind = lib.get("WindTurbine").context("WindTurbine not found")?;
         assert_eq!(wind.product_type, "Generator");
         Ok(())
-    }
-
-    #[test]
-    fn test_product_library_names() {
-        let lib = ProductLibrary::builtin_only();
-        let names = lib.names();
-        assert!(names.contains(&"Battery"));
-        assert!(names.contains(&"Station"));
     }
 
     #[test]

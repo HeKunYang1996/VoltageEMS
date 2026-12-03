@@ -35,13 +35,15 @@ impl<R: Rtdb + 'static> InstanceManager<R> {
         }
 
         // Get instance_name for routing table denormalization
-        let instance_name = sqlx::query_scalar::<_, String>(
-            "SELECT instance_name FROM instances WHERE instance_id = ?",
+        let (instance_name, product_name) = sqlx::query_as::<_, (String, String)>(
+            "SELECT instance_name, product_name FROM instances WHERE instance_id = ?",
         )
         .bind(instance_id as i64)
         .fetch_one(&self.pool)
         .await
         .map_err(|e| anyhow!("Instance {} not found: {}", instance_id, e))?;
+
+        self.check_measurement_point(&product_name, point_id)?;
 
         // UPSERT into measurement_routing
         sqlx::query(
@@ -107,6 +109,29 @@ impl<R: Rtdb + 'static> InstanceManager<R> {
             }
         }
 
+        Ok(())
+    }
+
+    fn check_measurement_point(
+        &self,
+        product_name: &str,
+        point_id: u32,
+    ) -> crate::error::Result<()> {
+        use crate::error::ModSrvError;
+
+        let product = self
+            .product_loader
+            .get_product(product_name)
+            .map_err(|error| ModSrvError::InvalidData(error.to_string()))?;
+        if !product
+            .measurements
+            .iter()
+            .any(|point| point.measurement_id == point_id)
+        {
+            return Err(ModSrvError::InvalidData(format!(
+                "Measurement point {point_id} is not defined for product '{product_name}'"
+            )));
+        }
         Ok(())
     }
 
@@ -234,7 +259,23 @@ impl<R: Rtdb + 'static> InstanceManager<R> {
         instance_id: u32,
         point_id: u32,
         enabled: bool,
-    ) -> Result<u64> {
+    ) -> crate::error::Result<u64> {
+        if enabled {
+            let product_name = sqlx::query_scalar::<_, String>(
+                "SELECT i.product_name FROM measurement_routing AS r
+                 JOIN instances AS i ON i.instance_id = r.instance_id
+                 WHERE r.instance_id = ? AND r.measurement_id = ?",
+            )
+            .bind(instance_id)
+            .bind(point_id)
+            .fetch_optional(&self.pool)
+            .await?;
+            let Some(product_name) = product_name else {
+                return Ok(0);
+            };
+            self.check_measurement_point(&product_name, point_id)?;
+        }
+
         let result = sqlx::query(
             r#"
             UPDATE measurement_routing
@@ -601,6 +642,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn pv_bindings_follow_the_current_catalog() {
+        let (_temp_dir, pool) = create_test_database().await;
+        let manager = create_test_instance_manager(pool.clone());
+        create_test_instance(&manager, 1001, "pv_test", "PV_Group", None).await;
+        create_test_channel(&pool, 3001, "test_channel").await;
+
+        let request = |point_id| crate::dto::SinglePointRoutingRequest {
+            channel_id: Some(3001),
+            four_remote: Some(FourRemote::Telemetry),
+            channel_point_id: Some(point_id),
+            enabled: true,
+        };
+        for point_id in [103, 104] {
+            manager
+                .upsert_measurement_routing(1001, point_id, request(point_id))
+                .await
+                .unwrap();
+        }
+        let error = manager
+            .upsert_measurement_routing(1001, 1, request(1))
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("Measurement point 1 is not defined")
+        );
+
+        // Outdated bindings may be disabled even if the point is gone.
+        sqlx::query(
+            "INSERT INTO measurement_routing
+             (instance_id, instance_name, measurement_id, channel_id, channel_type, channel_point_id, enabled)
+             VALUES (1001, 'pv_test', 1, 3001, 'T', 1, 1)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            manager
+                .toggle_measurement_routing(1001, 1, false)
+                .await
+                .unwrap(),
+            1
+        );
+        assert!(matches!(
+            manager.toggle_measurement_routing(1001, 1, true).await,
+            Err(crate::error::ModSrvError::InvalidData(_))
+        ));
+        assert_eq!(
+            manager.get_measurement_routing(1001).await.unwrap().len(),
+            2
+        );
+    }
+
+    #[tokio::test]
     async fn test_upsert_measurement_routing_invalid_channel_type() {
         let (_temp_dir, pool) = create_test_database().await;
         let manager = create_test_instance_manager(pool.clone());
@@ -664,7 +760,7 @@ mod tests {
 
         // Setup hierarchy and use PCS product which has action points
         let ess_id = setup_hierarchy(&manager).await;
-        create_test_instance(&manager, 2001, "pcs_test", "PCS", Some(ess_id)).await;
+        create_test_instance(&manager, 2001, "pcs_test", "Three_Phase_PCS", Some(ess_id)).await;
 
         // Create channel
         create_test_channel(&pool, 3002, "test_channel_2").await;
@@ -693,7 +789,7 @@ mod tests {
         let manager = create_test_instance_manager(pool.clone());
 
         let ess_id = setup_hierarchy(&manager).await;
-        create_test_instance(&manager, 2001, "pcs_test", "PCS", Some(ess_id)).await;
+        create_test_instance(&manager, 2001, "pcs_test", "Three_Phase_PCS", Some(ess_id)).await;
 
         // Try to create action routing with Telemetry type (invalid)
         let request = crate::dto::SinglePointRoutingRequest {
@@ -887,7 +983,7 @@ mod tests {
 
         // Setup hierarchy and use PCS which has both measurement and action points
         let ess_id = setup_hierarchy(&manager).await;
-        create_test_instance(&manager, 2001, "pcs_test", "PCS", Some(ess_id)).await;
+        create_test_instance(&manager, 2001, "pcs_test", "Three_Phase_PCS", Some(ess_id)).await;
         create_test_channel(&pool, 3001, "test_channel").await;
 
         // Create measurement routing

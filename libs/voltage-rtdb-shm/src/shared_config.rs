@@ -99,6 +99,11 @@ impl SharedConfig {
         &self.path
     }
 
+    /// Use the SHM mount for the control socket so both services can reach it.
+    pub fn m2c_socket_path(&self) -> PathBuf {
+        self.path.with_extension("m2c.sock")
+    }
+
     /// Get max slots for unified shared memory
     ///
     /// This is used by the new unified_shm implementation.

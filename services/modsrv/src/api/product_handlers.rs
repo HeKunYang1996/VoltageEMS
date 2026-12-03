@@ -50,10 +50,11 @@ impl ProductListQuery {
             example = json!({
                 "success": true,
                 "data": {
-                "count": 13,
+                "count": 16,
                     "products": [
                         {
                             "product_name": "Station",
+                        "displayName": "Station",
                             "type": "Station",
                             "description": "Station profile",
                             "topology": null
@@ -77,6 +78,7 @@ pub async fn list_products(
         .map(|product| {
             json!({
                 "product_name": product.product_name,
+                "displayName": product.display_name,
                 "type": product.product_type,
                 "description": product.description,
                 "topology": product.topology
@@ -110,17 +112,19 @@ pub async fn list_products(
                 "data": {
                     "product": {
                         "product_name": "Battery",
-                        "type": "ESS",
+                        "displayName": "Battery",
+                        "type": "Battery",
                         "description": "Battery energy storage device.",
                         "topology": {
                             "image": "device-Battery.png",
-                            "connections": [{"products": ["Hybrid_Inverter", "PCS"], "min": 1, "max": null}]
+                            "connections": [{"products": ["Single_Phase_Hybrid_Inverter", "Three_Phase_Hybrid_Inverter", "Three_Phase_PCS", "Single_Phase_PCS"], "min": 1, "max": null}]
                         },
                         "measurements": [
                             {"measurement_id": 1, "name": "SOC", "unit": "%", "description": null, "attr": {"isDisplay": "true"}}
                         ],
                         "actions": [
-                            {"action_id": 1, "name": "Charge", "unit": null, "description": null}
+                            {"action_id": 1, "name": "Start", "unit": null, "type": "enum",
+                                "enumData": [{"key": "1", "label": "Start", "value": ""}]}
                         ],
                         "properties": []
                     }
@@ -158,6 +162,7 @@ mod tests {
     fn product(topology_enabled: bool) -> Product {
         Product {
             product_name: "Test".to_string(),
+            display_name: "Test".to_string(),
             product_type: "Test".to_string(),
             description: None,
             topology: topology_enabled.then_some(TopologyDefinition {

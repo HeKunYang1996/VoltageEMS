@@ -23,7 +23,7 @@ use tokio::net::UnixListener;
 use tokio::sync::mpsc;
 use tracing::{debug, error, info, trace, warn};
 use voltage_model::{PointType, ValidationConfig, validate_value};
-use voltage_rtdb_shm::{DEFAULT_UDS_PATH, ShmNotification};
+use voltage_rtdb_shm::ShmNotification;
 
 use crate::core::channels::types::ChannelCommand;
 
@@ -34,21 +34,20 @@ type SequenceMap = DashMap<(u32, u8, u32), (u64, u64)>;
 pub struct ShmCommandListener {
     command_senders: Arc<DashMap<u32, mpsc::Sender<ChannelCommand>>>,
     last_sequences: Arc<SequenceMap>,
-    uds_path: String,
+    uds_path: std::path::PathBuf,
     shutdown: tokio::sync::watch::Receiver<bool>,
     dropped_count: Arc<AtomicU64>,
 }
 
 impl ShmCommandListener {
     /// Create a new listener
-    pub fn new(uds_path: Option<&str>, shutdown: tokio::sync::watch::Receiver<bool>) -> Self {
-        let path = uds_path.unwrap_or(DEFAULT_UDS_PATH).to_string();
-        info!("ShmCommandListener: UDS path = {}", path);
+    pub fn new(uds_path: std::path::PathBuf, shutdown: tokio::sync::watch::Receiver<bool>) -> Self {
+        info!("ShmCommandListener: UDS path = {}", uds_path.display());
 
         Self {
             command_senders: Arc::new(DashMap::new()),
             last_sequences: Arc::new(DashMap::new()),
-            uds_path: path,
+            uds_path,
             shutdown,
             dropped_count: Arc::new(AtomicU64::new(0)),
         }
@@ -69,24 +68,28 @@ impl ShmCommandListener {
     pub async fn run(&self) -> std::io::Result<()> {
         // Clean up stale socket file from previous run (e.g., after crash)
         // Probe first: if another listener is alive, refuse to start
-        let socket_path = std::path::Path::new(&self.uds_path);
+        let socket_path = self.uds_path.as_path();
         if socket_path.exists() {
             if std::os::unix::net::UnixStream::connect(socket_path).is_ok() {
                 error!(
                     "ShmListener: another listener is active on {}",
-                    self.uds_path
+                    self.uds_path.display()
                 );
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::AddrInUse,
-                    format!("another listener is active on {}", self.uds_path),
+                    format!("another listener is active on {}", self.uds_path.display()),
                 ));
             }
             // Connection failed → stale socket, safe to remove
-            info!("ShmListener: removing stale socket file {}", self.uds_path);
+            info!(
+                "ShmListener: removing stale socket file {}",
+                self.uds_path.display()
+            );
             if let Err(e) = tokio::fs::remove_file(socket_path).await {
                 error!(
                     "ShmListener: failed to remove stale socket {}: {}",
-                    self.uds_path, e
+                    self.uds_path.display(),
+                    e
                 );
             }
         }
@@ -103,13 +106,14 @@ impl ShmCommandListener {
                 {
                     error!(
                         "ShmListener: failed to chmod 0600 on {}: {} — refusing to listen",
-                        self.uds_path, e
+                        self.uds_path.display(),
+                        e
                     );
                     return Err(e);
                 }
                 info!(
                     "ShmCommandListener started on {} (mode 0600)",
-                    self.uds_path
+                    self.uds_path.display()
                 );
                 l
             },

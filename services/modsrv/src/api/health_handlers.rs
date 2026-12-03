@@ -107,7 +107,8 @@ pub async fn health_check(
     // writer_only (UDS down) → warning: SHM writes work but comsrv may not process them
     let shm_writer_available = state.shm_dispatch.is_writer_available();
     let uds_notifier_configured = state.shm_dispatch.is_notifier_configured();
-    let shm_status = if shm_writer_available && uds_notifier_configured {
+    let uds_notifier_connected = state.shm_dispatch.is_notifier_connected().await;
+    let shm_status = if shm_writer_available && uds_notifier_connected {
         "ready"
     } else if shm_writer_available {
         "writer_only"
@@ -119,7 +120,8 @@ pub async fn health_check(
     let mut shm_value = serde_json::json!({
         "status": shm_status,
         "writer_available": shm_writer_available,
-        "uds_notifier_configured": uds_notifier_configured
+        "uds_notifier_configured": uds_notifier_configured,
+        "uds_notifier_connected": uds_notifier_connected
     });
 
     if let Some(stats) = state.instance_manager.slot_bitmap_stats()

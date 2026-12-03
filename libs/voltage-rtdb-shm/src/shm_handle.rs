@@ -101,6 +101,14 @@ impl ShmHandle {
         self.layout.load_full()
     }
 
+    /// Check whether the currently installed layout has the same point bounds.
+    pub fn matches_layout(&self, points: &ChannelPointCounts) -> bool {
+        self.layout
+            .load()
+            .as_ref()
+            .is_some_and(|layout| layout.writer.layout_hash() == points.layout_hash())
+    }
+
     /// Rebuild SHM writer and indexes from updated channel point counts.
     ///
     /// Step 3 of the SHM decoupling roadmap routes this through
@@ -142,13 +150,8 @@ impl ShmHandle {
     ///    its data (kernel-managed inode lifetime).
     /// 5. ArcSwap the local layout to the new writer.
     ///
-    /// **Note**: this updates the *local* layout immediately. Other
-    /// processes that have already mmap'd the canonical path will not
-    /// learn about the new file until they re-open. PR 3 of Step 3 will
-    /// add the cross-service prepare/commit protocol that triggers
-    /// modsrv to re-open. Until then, callers using `rebuild_via_swap`
-    /// must arrange their own modsrv notification (e.g. via the existing
-    /// `ChannelManager` rebuild_trigger, or by explicit HTTP signal).
+    /// Readers of the previous mapping must reopen the canonical file after
+    /// the swap. Modsrv tracks the replacement using its inode watcher.
     pub fn rebuild_via_swap(&self, channel_points: &ChannelPointCounts) -> anyhow::Result<()> {
         let canonical = self.config.path().to_path_buf();
 
@@ -165,6 +168,21 @@ impl ShmHandle {
         // before returning.
         let writer = UnifiedWriter::create(&staging_config, channel_points)
             .map_err(|e| anyhow::anyhow!("create staging SHM at {staging_path:?}: {e}"))?;
+
+        // Keep live readings for points that still have the same logical address.
+        // Never copy action slots across a layout swap: they are command state.
+        if let Some(previous) = self.layout_arc() {
+            for (&(channel_id, point_type, point_id), &old_slot) in previous.index.iter() {
+                if point_type.is_measurement()
+                    && let Some(new_slot) = writer.lookup(channel_id, point_type.to_u8(), point_id)
+                    && let Some((value, raw, timestamp)) =
+                        previous.writer.slot(old_slot).try_load_consistent()
+                    && value.is_finite()
+                {
+                    writer.set_direct(new_slot, value, raw, timestamp);
+                }
+            }
+        }
 
         // Step 3: ensure data is on disk before publishing.
         writer.flush().map_err(|e| {
@@ -186,18 +204,23 @@ impl ShmHandle {
                 anyhow::anyhow!("re-open new SHM at canonical {canonical:?} as writer: {e}")
             })?;
 
-        // Re-attach the PointWatch signaler (if one was registered at startup)
-        // so the new writer emits events on the hot path.
+        let slot_count = writer.slot_count();
+        let index = Arc::new(ChannelToSlotIndex::from_unified_writer(&writer));
+        let reverse_index = Arc::new(ReverseSlotIndex::from_forward(&index, slot_count));
+        let index_len = index.len();
+        let reverse_len = reverse_index.mapped_count();
+
         #[cfg(unix)]
         if let Some(pw) = self.point_watcher.load_full() {
-            writer.set_point_watcher(Some(pw));
+            writer.set_point_watcher(Some(Arc::new(
+                pw.with_reverse_index(Arc::clone(&reverse_index)),
+            )));
         }
-
-        let slot_count = writer.slot_count();
-        let index = ChannelToSlotIndex::from_unified_writer(&writer);
-        let index_len = index.len();
-        let layout = Arc::new(ShmLayout::new(writer, index));
-        let reverse_len = layout.reverse_index.mapped_count();
+        let layout = Arc::new(ShmLayout {
+            writer: Arc::new(writer),
+            index,
+            reverse_index,
+        });
 
         self.layout.store(Some(layout));
 
@@ -299,6 +322,36 @@ mod tests {
             stragglers.is_empty(),
             "rebuild_via_swap left staging files behind: {stragglers:?}"
         );
+    }
+
+    #[test]
+    fn rebuild_keeps_measurements_by_logical_address_and_clears_action_slots() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = test_config(dir.path().join("test.shm"));
+        let initial = ChannelPointCounts::from_map(BTreeMap::from([(2002, [1, 0, 0, 2])]));
+        let writer = UnifiedWriter::create(&config, &initial).unwrap();
+        let index = ChannelToSlotIndex::from_unified_writer(&writer);
+        writer.set_direct(0, 72.0, 71.0, 100);
+        assert!(writer.set_action(2002, PointType::Adjustment.to_u8(), 1, 33.0, 200));
+        let handle = ShmHandle::new(config, writer, index);
+        let rebuilt = ChannelPointCounts::from_map(BTreeMap::from([
+            (1001, [1, 0, 0, 0]),
+            (2002, [2, 0, 0, 2]),
+        ]));
+        assert!(handle.matches_layout(&initial));
+        assert!(!handle.matches_layout(&rebuilt));
+
+        handle.rebuild(&rebuilt).unwrap();
+        assert!(handle.matches_layout(&rebuilt));
+        let layout = handle.layout_arc().unwrap();
+        let input = layout.index.lookup(2002, PointType::Telemetry, 0).unwrap();
+        let action = layout.index.lookup(2002, PointType::Adjustment, 1).unwrap();
+        assert_ne!(input, 0);
+        assert_eq!(
+            layout.writer.slot(input).try_load_consistent(),
+            Some((72.0, 71.0, 100))
+        );
+        assert!(layout.writer.slot(action).is_unwritten());
     }
 
     #[test]

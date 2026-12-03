@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
@@ -12,7 +13,7 @@ use sqlx::SqlitePool;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, warn};
-use voltage_rtdb::Rtdb;
+use voltage_rtdb::{MeasurementEnumPoints, Rtdb, measurement_enum_view};
 
 // ── Subscription State ────────────────────────────────────────────────────────
 
@@ -240,6 +241,7 @@ pub async fn run_data_push(hub: Arc<WsHub>, shutdown: CancellationToken, interva
 
 async fn push_subscribed_data(hub: &Arc<WsHub>) {
     let client_ids: Vec<String> = hub.clients.iter().map(|e| e.key().clone()).collect();
+    let mut enum_view = None;
 
     for client_id in client_ids {
         let (source, channels, data_types) = {
@@ -275,11 +277,31 @@ async fn push_subscribed_data(hub: &Arc<WsHub>) {
         let mut all_updates = Vec::new();
         for channel_id in &channels {
             for dt in &data_types {
+                let enum_points = if source == "inst"
+                    && dt == "M"
+                    && let Ok(instance_id) = u32::try_from(*channel_id)
+                {
+                    if enum_view.is_none() {
+                        enum_view = Some(measurement_enum_view(hub.rtdb.as_ref()).await);
+                    }
+                    if let Some(view) = enum_view.as_mut() {
+                        view.points_for(&hub.db, instance_id).await
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
                 let val_key = format!("{}:{}:{}", source, channel_id, dt);
                 let ts_key = format!("{}:{}:{}:ts", source, channel_id, dt);
 
                 let values_raw = match hub.rtdb.hash_get_all(&val_key).await {
-                    Ok(v) if !v.is_empty() => v,
+                    Ok(v)
+                        if !v.is_empty()
+                            || enum_points.is_some_and(|points| !points.is_empty()) =>
+                    {
+                        v
+                    },
                     Err(e) => {
                         debug!("HGETALL {} error: {}", val_key, e);
                         continue;
@@ -289,31 +311,7 @@ async fn push_subscribed_data(hub: &Arc<WsHub>) {
 
                 let ts_raw = hub.rtdb.hash_get_all(&ts_key).await.unwrap_or_default();
 
-                let values_obj: serde_json::Map<String, Value> = values_raw
-                    .iter()
-                    .map(|(k, v)| {
-                        let num = String::from_utf8_lossy(v)
-                            .parse::<f64>()
-                            .ok()
-                            .and_then(serde_json::Number::from_f64)
-                            .map(Value::Number)
-                            .unwrap_or(Value::Null);
-                        (k.clone(), num)
-                    })
-                    .collect();
-
-                let ts_obj: serde_json::Map<String, Value> = ts_raw
-                    .iter()
-                    .map(|(k, v)| {
-                        let ts = String::from_utf8_lossy(v)
-                            .parse::<i64>()
-                            .ok()
-                            .map(serde_json::Number::from)
-                            .map(Value::Number)
-                            .unwrap_or(Value::Null);
-                        (k.clone(), ts)
-                    })
-                    .collect();
+                let (values_obj, ts_obj) = subscription_values(&values_raw, &ts_raw, enum_points);
 
                 all_updates.push(json!({
                     "source": source,
@@ -337,6 +335,59 @@ async fn push_subscribed_data(hub: &Arc<WsHub>) {
             hub.send_to(&client_id, msg);
         }
     }
+}
+
+/// Resolve the values and timestamps sent in a standard subscription update.
+fn subscription_values(
+    values_raw: &HashMap<String, Bytes>,
+    ts_raw: &HashMap<String, Bytes>,
+    enum_points: Option<&MeasurementEnumPoints>,
+) -> (
+    serde_json::Map<String, Value>,
+    serde_json::Map<String, Value>,
+) {
+    let mut values_obj: serde_json::Map<String, Value> = values_raw
+        .iter()
+        .map(|(k, v)| {
+            if let Some(sample) = enum_points.and_then(|points| points.get(k)) {
+                return (k.clone(), json!(sample.key));
+            }
+            let num = String::from_utf8_lossy(v)
+                .parse::<f64>()
+                .ok()
+                .and_then(serde_json::Number::from_f64)
+                .map(Value::Number)
+                .unwrap_or(Value::Null);
+            (k.clone(), num)
+        })
+        .collect();
+
+    let mut ts_obj: serde_json::Map<String, Value> = ts_raw
+        .iter()
+        .map(|(k, v)| {
+            let ts = String::from_utf8_lossy(v)
+                .parse::<i64>()
+                .ok()
+                .map(serde_json::Number::from)
+                .map(Value::Number)
+                .unwrap_or(Value::Null);
+            (k.clone(), ts)
+        })
+        .collect();
+
+    if let Some(points) = enum_points {
+        for (id, sample) in points {
+            if let Some(value) = values_obj.get(id)
+                && !value.is_null()
+            {
+                ts_obj.insert(id.clone(), json!(sample.timestamp_ms));
+            } else {
+                values_obj.insert(id.clone(), Value::Null);
+                ts_obj.insert(id.clone(), Value::Null);
+            }
+        }
+    }
+    (values_obj, ts_obj)
 }
 
 /// Load calculated_points from SQLite once at subscribe time.
@@ -753,6 +804,59 @@ fn error_msg(code: &str, message: &str, request_id: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn subscription_masks_enum_points_without_a_snapshot_and_keeps_raw_values()
+    -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let db_file = tmp.path().join("voltage.db");
+        let db = SqlitePool::connect_with(common::bootstrap_database::sqlite_connect_options(
+            db_file.to_str().expect("UTF-8 temp path"),
+        ))
+        .await?;
+        common::test_utils::schema::init_modsrv_schema(&db).await?;
+        sqlx::query(
+            "INSERT INTO instances(instance_id, instance_name, product_name)
+                     VALUES (200, 'custom', 'CustomEnumMeter')",
+        )
+        .execute(&db)
+        .await?;
+        sqlx::query("INSERT INTO service_config(service_name, key, value, type)
+                     VALUES ('modsrv', 'products_path', 'config/modsrv/ws-enum-test-products', 'string')")
+            .execute(&db).await?;
+        let dir = tmp.path().join("config/modsrv/ws-enum-test-products");
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(
+            dir.join("CustomEnumMeter.json"),
+            r#"{
+            "name": "CustomEnumMeter", "type": "Meter",
+            "M": [
+                {"id": 3, "name": "Mode", "type": "enum",
+                 "enumData": [{"key": "1", "label": "Run", "value": "22"}]},
+                {"id": 4, "name": "Unmapped Status", "type": "enum",
+                 "enumData": [{"key": "1", "label": "Start"}]},
+                {"id": 101, "name": "Power", "type": "number"}
+            ]
+        }"#,
+        )?;
+        let mut view = voltage_rtdb::MeasurementEnumView::default();
+        let points = view.points_for(&db, 200).await;
+        let values_raw = HashMap::from([
+            ("3".to_string(), Bytes::from("22")),
+            ("101".to_string(), Bytes::from("12.5")),
+        ]);
+        let ts_raw = HashMap::from([
+            ("3".to_string(), Bytes::from("1000")),
+            ("101".to_string(), Bytes::from("1000")),
+        ]);
+        let (values, ts) = subscription_values(&values_raw, &ts_raw, points);
+        assert_eq!(values["3"], Value::Null);
+        assert_eq!(values["4"], Value::Null);
+        assert_eq!(values["101"], json!(12.5));
+        assert_eq!(ts["3"], Value::Null);
+        assert_eq!(ts["101"], json!(1000));
+        Ok(())
+    }
 
     #[test]
     fn control_unsupported_msg_returns_error_frame() {

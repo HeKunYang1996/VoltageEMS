@@ -7,7 +7,7 @@
 //! - Batch: create/delete multiple instances
 //!
 //! Note: Products are now compile-time built-in constants from voltage-model crate.
-//! Use creatable built-in product names like "Battery", "PCS", and "Station".
+//! Use creatable built-in product names like "Battery", "Three_Phase_PCS", and "Station".
 
 #![allow(clippy::disallowed_methods)] // Test code - unwrap is acceptable
 
@@ -301,7 +301,7 @@ async fn test_list_instances_by_product() {
     // Setup: create instances for different built-in products
     create_test_instance(&manager, 1, "inst_battery_1", "Battery", Some(ess_id)).await;
     create_test_instance(&manager, 2, "inst_battery_2", "Battery", Some(ess_id)).await;
-    create_test_instance(&manager, 3, "inst_pcs_1", "PCS", Some(ess_id)).await;
+    create_test_instance(&manager, 3, "inst_pcs_1", "Three_Phase_PCS", Some(ess_id)).await;
 
     // List only Battery instances
     let (_, instances) = manager
@@ -313,7 +313,7 @@ async fn test_list_instances_by_product() {
 
     // List only PCS instances
     let (_, instances) = manager
-        .list_instances_paginated(Some("PCS"), 1, 10_000)
+        .list_instances_paginated(Some("Three_Phase_PCS"), 1, 10_000)
         .await
         .expect("Failed to list instances");
     assert_eq!(instances.len(), 1);
@@ -414,7 +414,14 @@ async fn test_list_instances_paginated_with_filter() {
         .await;
     }
     for i in 9..=12 {
-        create_test_instance(&manager, i, &format!("pcs_inst_{}", i), "PCS", Some(ess_id)).await;
+        create_test_instance(
+            &manager,
+            i,
+            &format!("pcs_inst_{}", i),
+            "Three_Phase_PCS",
+            Some(ess_id),
+        )
+        .await;
     }
 
     // Paginate Battery only (8 total)
@@ -493,7 +500,7 @@ async fn test_search_instances_with_product_filter() {
     // Setup: create instances for different built-in products
     create_test_instance(&manager, 1, "battery_unit_01", "Battery", Some(ess_id)).await;
     create_test_instance(&manager, 2, "battery_unit_02", "Battery", Some(ess_id)).await;
-    create_test_instance(&manager, 3, "pcs_unit_01", "PCS", Some(ess_id)).await;
+    create_test_instance(&manager, 3, "pcs_unit_01", "Three_Phase_PCS", Some(ess_id)).await;
 
     // Search "unit" in Battery only
     let (total, results) = manager
@@ -505,11 +512,11 @@ async fn test_search_instances_with_product_filter() {
 
     // Search "unit" in PCS only
     let (total, results) = manager
-        .search_instances("unit", Some("PCS"), 1, 10)
+        .search_instances("unit", Some("Three_Phase_PCS"), 1, 10)
         .await
         .expect("Failed to search");
     assert_eq!(total, 1);
-    assert_eq!(results[0].core.product_name, "PCS");
+    assert_eq!(results[0].core.product_name, "Three_Phase_PCS");
 
     env.cleanup().await.expect("Cleanup failed");
 }

@@ -14,7 +14,7 @@ use crate::types::{
 use serde::Serialize;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use voltage_calc::{CalcEngine, MemoryStateStore, StateStore};
 use voltage_model::{PointType, ValidationConfig, validate_value};
 use voltage_routing::{
@@ -378,7 +378,7 @@ pub struct RuleExecutor<R: Rtdb, S: StateStore = MemoryStateStore> {
     /// State store for stateful calculation functions (integrate, moving_avg, etc.)
     state_store: Arc<S>,
     /// Optional UnifiedReader for cross-process zero-copy reads
-    shared_reader: Option<Arc<UnifiedReader>>,
+    shared_reader: RwLock<Option<Arc<UnifiedReader>>>,
     /// Optional shared ActionDispatch for M2C SHM+UDS writes. Reusing the
     /// same dispatch instance as modsrv guarantees the writer_generation
     /// check trips uniformly — without this, rule-engine actions after a
@@ -393,7 +393,7 @@ impl<R: Rtdb> RuleExecutor<R, MemoryStateStore> {
             rtdb,
             routing_cache,
             state_store: Arc::new(MemoryStateStore::new()),
-            shared_reader: None,
+            shared_reader: RwLock::new(None),
             action_dispatch: None,
         }
     }
@@ -410,7 +410,7 @@ impl<R: Rtdb, S: StateStore> RuleExecutor<R, S> {
             rtdb,
             routing_cache,
             state_store,
-            shared_reader: None,
+            shared_reader: RwLock::new(None),
             action_dispatch: None,
         }
     }
@@ -423,8 +423,22 @@ impl<R: Rtdb, S: StateStore> RuleExecutor<R, S> {
     ///
     /// SharedMemory is populated by comsrv and works on any filesystem.
     pub fn with_shared_reader(mut self, reader: Arc<UnifiedReader>) -> Self {
-        self.shared_reader = Some(reader);
+        self.shared_reader = RwLock::new(Some(reader));
         self
+    }
+
+    pub(crate) fn shared_reader(&self) -> Option<Arc<UnifiedReader>> {
+        self.shared_reader
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+    }
+
+    pub(crate) fn replace_shared_reader(&self, reader: Arc<UnifiedReader>) {
+        *self
+            .shared_reader
+            .write()
+            .unwrap_or_else(|error| error.into_inner()) = Some(reader);
     }
 
     /// Enable shared ActionDispatch for M2C SHM+UDS writes.
@@ -1064,6 +1078,7 @@ impl<R: Rtdb, S: StateStore> RuleExecutor<R, S> {
         type PendingVar = (String, String, u32, u32);
         let mut redis_requests: HashMap<(String, bool), Vec<PendingVar>> = HashMap::new();
 
+        let shared_reader = self.shared_reader();
         for var in variables {
             // Skip formula variables in Phase 1 - calculated in Phase 2 after base variables
             if !var.formula.is_empty() {
@@ -1094,7 +1109,7 @@ impl<R: Rtdb, S: StateStore> RuleExecutor<R, S> {
             let is_action = point_type == "action";
 
             // ★ Priority 1: SharedMemory (~5μs) - cross-process zero-copy
-            if let Some(reader) = &self.shared_reader {
+            if let Some(reader) = &shared_reader {
                 let instance_type = if is_action { 1 } else { 0 };
                 if let Some((val, _ts)) =
                     reader.get_instance(instance_id, instance_type, point, &self.routing_cache)

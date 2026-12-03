@@ -81,7 +81,7 @@ pub use core::writer::SlotWriter;
 pub use instance_index::{DynamicInstanceLayout, InstanceIndex, SharedSlotRef};
 pub use notification::ShmNotification;
 #[cfg(unix)]
-pub use notifier::{DEFAULT_UDS_PATH, NotifyResult, ShmNotifier};
+pub use notifier::{NotifyResult, ShmNotifier};
 
 // Channel point counts (routing-independent SHM layout data source)
 pub use channel_points::ChannelPointCounts;

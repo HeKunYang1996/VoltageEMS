@@ -121,7 +121,7 @@ pub enum RuleNode {
     /// Period delta action node - calculates value change within a period
     ///
     /// Tracks cumulative values (like energy meters) and calculates the delta
-    /// within a specified period (daily, weekly, monthly, quarterly).
+    /// within a specified period (daily, weekly, monthly, quarterly, yearly).
     /// Handles counter resets and period rollovers automatically.
     #[serde(rename = "action-periodDelta")]
     PeriodDelta {
@@ -129,7 +129,7 @@ pub enum RuleNode {
         input: RuleVariable,
         /// Output variable (period delta result, e.g., daily charge energy)
         output: RuleVariable,
-        /// Period type: "daily", "weekly", "monthly", "quarterly"
+        /// Period type: "daily", "weekly", "monthly", "quarterly", "yearly"
         period: String,
         /// Output wires
         wires: RuleWires,

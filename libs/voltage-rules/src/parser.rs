@@ -229,9 +229,9 @@ fn extract_period_delta_rule_node(data: Option<&Value>) -> Result<RuleNode> {
         .to_string();
 
     // Validate period type
-    if !["daily", "weekly", "monthly", "quarterly"].contains(&period.as_str()) {
+    if !["daily", "weekly", "monthly", "quarterly", "yearly"].contains(&period.as_str()) {
         return Err(RuleError::ParseError(format!(
-            "Invalid period type: '{}'. Must be one of: daily, weekly, monthly, quarterly",
+            "Invalid period type: '{}'. Must be one of: daily, weekly, monthly, quarterly, yearly",
             period
         )));
     }
@@ -557,6 +557,41 @@ mod tests {
 
         // Invalid flow (missing nodes) must fail as a unit — no partial output.
         assert!(flow_column_values(&json!({"edges": []})).is_err());
+    }
+
+    #[test]
+    fn yearly_period_delta_is_saved_in_both_flow_columns() {
+        let flow = json!({
+            "nodes": [
+                {
+                    "id": "start",
+                    "type": "start",
+                    "data": { "config": { "wires": { "default": ["year"] } } }
+                },
+                {
+                    "id": "year",
+                    "type": "custom",
+                    "data": {
+                        "type": "action-periodDelta",
+                        "config": {
+                            "input": { "name": "X1", "instance": 1, "pointType": "measurement", "point_id": 102 },
+                            "output": { "name": "Y1", "instance": 1, "pointType": "measurement", "point_id": 205 },
+                            "period": "yearly"
+                        }
+                    }
+                }
+            ],
+            "edges": []
+        });
+
+        let columns = flow_column_values(&flow).unwrap();
+        let saved_flow: Value = serde_json::from_str(&columns.flow_json).unwrap();
+        let rule_flow: RuleFlow = serde_json::from_str(&columns.nodes_json).unwrap();
+        assert_eq!(saved_flow, flow);
+        assert!(matches!(
+            rule_flow.nodes.get("year"),
+            Some(RuleNode::PeriodDelta { period, .. }) if period == "yearly"
+        ));
     }
 
     #[test]

@@ -323,6 +323,10 @@ impl UnifiedWriter {
         })
     }
 
+    pub(crate) fn layout_hash(&self) -> u64 {
+        self.header().routing_hash.load(Ordering::Acquire)
+    }
+
     // Pure-infra accessors delegate to inner SlotWriter.
     #[inline]
     pub fn slot_count(&self) -> usize {
