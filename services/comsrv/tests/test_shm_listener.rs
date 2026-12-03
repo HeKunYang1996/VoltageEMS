@@ -6,6 +6,7 @@
 #![allow(clippy::disallowed_methods)] // Test code - unwrap is acceptable
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use comsrv::core::channels::ShmCommandListener;
@@ -27,7 +28,7 @@ fn temp_uds_path() -> (tempfile::TempDir, String) {
 /// Helper: start the ShmCommandListener in a background task.
 ///
 /// Returns the shutdown sender so the caller can stop the listener.
-/// The listener is given a custom UDS path via `Some(path)`.
+/// The listener receives the temporary UDS path as a `PathBuf`.
 fn start_listener(
     uds_path: &str,
     senders: HashMap<u32, mpsc::Sender<ChannelCommand>>,
@@ -36,7 +37,7 @@ fn start_listener(
     tokio::task::JoinHandle<std::io::Result<()>>,
 ) {
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
-    let listener = ShmCommandListener::new(Some(uds_path), shutdown_rx);
+    let listener = ShmCommandListener::new(PathBuf::from(uds_path), shutdown_rx);
     for (channel_id, tx) in senders {
         listener.register_channel(channel_id, tx);
     }
