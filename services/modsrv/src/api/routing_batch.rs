@@ -423,7 +423,7 @@ mod tests {
 
     use crate::infra::shm_dispatch::ShmDispatch;
     use crate::instance_manager::InstanceManager;
-    use crate::product_loader::ProductLoader;
+    use crate::test_products::{TEST_PRODUCT, product_loader_with_fixture};
 
     async fn request(
         app: &Router,
@@ -452,10 +452,15 @@ mod tests {
         let pool = SqlitePool::connect("sqlite::memory:").await?;
         init_modsrv_schema(&pool).await?;
         init_comsrv_schema(&pool).await?;
-        sqlx::raw_sql(
+        sqlx::query(
             "INSERT INTO instances (instance_id, instance_name, product_name)
-             VALUES (200, 'diesel', 'Three_Phase_Diesel');
-             INSERT INTO channels (channel_id, name) VALUES (2, 'diesel channel');
+             VALUES (200, 'diesel', ?)",
+        )
+        .bind(TEST_PRODUCT)
+        .execute(&pool)
+        .await?;
+        sqlx::raw_sql(
+            "INSERT INTO channels (channel_id, name) VALUES (2, 'diesel channel');
              INSERT INTO control_points (point_id, channel_id, signal_name) VALUES (5, 2, 'start');
              INSERT INTO adjustment_points (point_id, channel_id, signal_name) VALUES (8, 2, 'numeric start');"
         ).execute(&pool).await?;
@@ -464,7 +469,7 @@ mod tests {
             pool.clone(),
             create_test_rtdb(),
             Arc::new(RoutingCache::new()),
-            Arc::new(ProductLoader::new(pool.clone())),
+            product_loader_with_fixture(pool.clone()),
             dispatch.clone(),
         ));
         let app = crate::routes::create_routes(Arc::new(AppState::new(

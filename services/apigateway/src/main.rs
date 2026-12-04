@@ -42,7 +42,10 @@ mod routes_homepage;
 mod routes_network;
 mod routes_operation_logs;
 mod routes_system;
+mod routes_weather;
 mod state;
+mod weather_forecast;
+mod weather_location;
 mod ws;
 
 use crate::config::GatewayConfig;
@@ -80,6 +83,7 @@ use crate::ws::WsHub;
         routes_broadcast::broadcast_status,
         routes_cloud_link::get_cloud_link,
         routes_cloud_link::activate_cloud_link,
+        routes_weather::get_weather,
         routes_homepage::list_points,
         routes_homepage::get_point,
         routes_homepage::update_point,
@@ -127,6 +131,7 @@ use crate::ws::WsHub;
         (name = "Network", description = "Network interface configuration"),
         (name = "Config", description = "System configuration export / import / upgrade"),
         (name = "CloudLink", description = "Cloud device activation"),
+        (name = "Weather", description = "Weather forecast for the local Station"),
         (name = "WebSocket", description = "WebSocket broadcast and status"),
     ),
     modifiers(&SecurityAddon),
@@ -295,6 +300,7 @@ fn build_router(state: Arc<AppState>) -> Router {
     // (Engineer / Admin) on top of this baseline check.
     let protected_v1 = Router::new()
         .route("/cloud-link", get(routes_cloud_link::get_cloud_link))
+        .route("/weather", get(routes_weather::get_weather))
         .route(
             "/cloud-link/activate",
             post(routes_cloud_link::activate_cloud_link),
@@ -473,6 +479,7 @@ async fn main() -> anyhow::Result<()> {
 
     let state = Arc::new(AppState {
         cloud_link,
+        weather: routes_weather::WeatherService::new()?,
         db: db_pool,
         rtdb,
         config: Arc::new(cfg),

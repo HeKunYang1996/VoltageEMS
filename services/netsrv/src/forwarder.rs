@@ -335,9 +335,28 @@ mod tests {
     async fn instance_upload_masks_missing_or_expired_enum_results() -> anyhow::Result<()> {
         let db = SqlitePool::connect("sqlite::memory:").await?;
         common::test_utils::schema::init_modsrv_schema(&db).await?;
+        let products = tempfile::tempdir()?;
+        std::fs::write(
+            products.path().join("TestEnumMeter.json"),
+            r#"{
+                "name": "TestEnumMeter", "type": "Meter",
+                "M": [
+                    {"id": 3, "name": "Mode", "type": "enum",
+                     "enumData": [{"key": "2", "label": "Run", "value": "22"}]},
+                    {"id": 101, "name": "Power", "type": "number"}
+                ]
+            }"#,
+        )?;
+        sqlx::query(
+            "INSERT INTO service_config (service_name, key, value, type)
+             VALUES ('modsrv', 'products_path', ?, 'string')",
+        )
+        .bind(products.path().to_string_lossy().as_ref())
+        .execute(&db)
+        .await?;
         sqlx::query(
             "INSERT INTO instances(instance_id, instance_name, product_name)
-                     VALUES (200, 'diesel', 'Three_Phase_Diesel')",
+             VALUES (200, 'test-meter', 'TestEnumMeter')",
         )
         .execute(&db)
         .await?;

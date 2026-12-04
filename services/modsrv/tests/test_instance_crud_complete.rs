@@ -18,6 +18,7 @@ use modsrv::instance_manager::InstanceManager;
 use modsrv::product_loader::{CreateInstanceRequest, ProductLoader};
 use std::collections::HashMap;
 use std::sync::Arc;
+use voltage_model::product_lib::get_builtin_products;
 use voltage_routing::RoutingCache;
 use voltage_rtdb::MemoryRtdb;
 
@@ -605,18 +606,29 @@ async fn test_instance_properties_preserved() {
     let manager = create_test_instance_manager(&env).await;
     let ess_id = setup_hierarchy(&manager).await;
 
-    // Create instance with properties declared by the Battery product template (P array).
-    // Battery.json defines number-typed properties only; use three distinct ones to verify
-    // that all written values survive the create → get round-trip.
-    let mut properties = HashMap::new();
-    properties.insert("Max Capacity".to_string(), serde_json::json!(500));
-    properties.insert("Min SOC".to_string(), serde_json::json!(10));
-    properties.insert("Max SOC".to_string(), serde_json::json!(95));
+    let product = get_builtin_products()
+        .iter()
+        .find(|product| {
+            product.product_type != "Station"
+                && product
+                    .properties
+                    .iter()
+                    .any(|point| point.value_type == "number")
+        })
+        .expect("catalog must contain a device product with a numeric property for the test");
+    let properties: HashMap<_, _> = product
+        .properties
+        .iter()
+        .filter(|point| point.value_type == "number")
+        .take(3)
+        .enumerate()
+        .map(|(index, point)| (point.name.clone(), serde_json::json!(index + 1)))
+        .collect();
 
     let req = CreateInstanceRequest {
         instance_id: Some(1),
         instance_name: "props_test".to_string(),
-        product_name: "Battery".to_string(),
+        product_name: product.name.clone(),
         parent_id: Some(ess_id),
         properties: properties.clone(),
     };
@@ -627,18 +639,7 @@ async fn test_instance_properties_preserved() {
 
     // Retrieve and verify properties are preserved through the round-trip
     let instance = manager.get_instance(1).await.expect("Instance not found");
-    assert_eq!(
-        instance.core.properties.get("Max Capacity"),
-        Some(&serde_json::json!(500))
-    );
-    assert_eq!(
-        instance.core.properties.get("Min SOC"),
-        Some(&serde_json::json!(10))
-    );
-    assert_eq!(
-        instance.core.properties.get("Max SOC"),
-        Some(&serde_json::json!(95))
-    );
+    assert_eq!(instance.core.properties, properties);
 
     env.cleanup().await.expect("Cleanup failed");
 }

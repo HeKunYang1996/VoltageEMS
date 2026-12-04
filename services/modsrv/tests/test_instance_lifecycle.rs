@@ -15,6 +15,7 @@ use modsrv::instance_manager::InstanceManager;
 use modsrv::product_loader::{CreateInstanceRequest, ProductLoader};
 use std::collections::HashMap;
 use std::sync::Arc;
+use voltage_model::KeySpaceConfig;
 use voltage_routing::RoutingCache;
 
 fn noop_dispatch() -> Arc<dyn modsrv::infra::shm_dispatch::ActionDispatch> {
@@ -60,7 +61,7 @@ async fn test_create_instance_full_flow() -> Result<()> {
         instance_name: "battery_001".to_string(),
         product_name: product_name.to_string(),
         parent_id: Some(9901),
-        properties: fixtures::create_test_instance_properties(),
+        properties: HashMap::new(),
     };
 
     let instance = instance_manager.create_instance(req).await?;
@@ -116,7 +117,7 @@ async fn test_create_instance_duplicate_error() -> Result<()> {
         instance_name: "battery_001".to_string(),
         product_name: product_name.to_string(),
         parent_id: Some(9901),
-        properties: fixtures::create_test_instance_properties(),
+        properties: HashMap::new(),
     };
     instance_manager.create_instance(req.clone()).await?;
 
@@ -139,8 +140,7 @@ async fn test_create_instance_duplicate_error() -> Result<()> {
 async fn test_get_instance_data() -> Result<()> {
     let env = TestEnv::create().await?;
 
-    // Use built-in product "Battery"
-    let product_name = "Battery";
+    let product = fixtures::product_with_measurements(2);
 
     let product_loader = Arc::new(ProductLoader::new(env.pool().clone()));
 
@@ -165,38 +165,34 @@ async fn test_get_instance_data() -> Result<()> {
     };
     instance_manager.create_instance(station_req).await?;
 
-    // Create Battery instance under Station
+    // Create an instance under Station
     let req = CreateInstanceRequest {
         instance_id: Some(1001),
-        instance_name: "battery_001".to_string(),
-        product_name: product_name.to_string(),
+        instance_name: "device_001".to_string(),
+        product_name: product.name.clone(),
         parent_id: Some(9901),
-        properties: fixtures::create_test_instance_properties(),
+        properties: HashMap::new(),
     };
     let instance = instance_manager.create_instance(req).await?;
 
     // Simulate writing measurement data to Redis
-    let m_key = format!("modsrv:{}:M", instance.instance_name());
-    env.redis().hset(&m_key, "1", "100.5".to_string()).await?;
-    env.redis().hset(&m_key, "2", "50.2".to_string()).await?;
+    let key = KeySpaceConfig::production().instance_measurement_key(instance.instance_id());
+    let samples = ["100.5", "50.2"];
+    for (point, value) in product.measurements.iter().zip(samples) {
+        env.redis()
+            .hset(&key, &point.id.to_string(), value.to_string())
+            .await?;
+    }
 
     // Get instance data by ID
     let data = instance_manager
         .get_instance_data(instance.instance_id(), None)
         .await?;
 
-    // Verify data (returned as JSON)
-    assert!(data.is_object(), "Response should be JSON object");
-
-    // Print returned data for debugging
-    println!(
-        "Returned data: {}",
-        serde_json::to_string_pretty(&data).unwrap()
-    );
-
-    // Only verify that a data object is returned; do not depend on specific structure
-    let obj = data.as_object().unwrap();
-    assert!(!obj.is_empty(), "Data object should not be empty");
+    assert!(data["actions"].is_object());
+    for (point, value) in product.measurements.iter().zip(samples) {
+        assert_eq!(data["measurements"][point.id.to_string().as_str()], value);
+    }
 
     env.cleanup().await?;
     Ok(())

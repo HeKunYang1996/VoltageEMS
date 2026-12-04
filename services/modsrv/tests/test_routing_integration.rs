@@ -9,11 +9,12 @@
 
 mod common;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use common::{TestEnv, fixtures};
 use modsrv::instance_manager::InstanceManager;
 use modsrv::product_loader::{CreateInstanceRequest, ProductLoader};
 use std::sync::Arc;
+use voltage_model::product_lib::get_builtin_products;
 use voltage_routing::RoutingCache;
 
 fn noop_dispatch() -> Arc<dyn modsrv::infra::shm_dispatch::ActionDispatch> {
@@ -26,8 +27,8 @@ async fn test_measurement_routing_load_from_db() -> Result<()> {
     // 1. Create test environment
     let env = TestEnv::create().await?;
 
-    // 2. Use built-in product "Battery" instead of creating test product
-    let product_name = "Battery";
+    let product = fixtures::product_with_measurements(1);
+    let measurement_id = product.measurements[0].id;
 
     // 3. Create ProductLoader and InstanceManager
     let product_loader = Arc::new(ProductLoader::new(env.pool().clone()));
@@ -53,13 +54,13 @@ async fn test_measurement_routing_load_from_db() -> Result<()> {
     };
     instance_manager.create_instance(station_req).await?;
 
-    // 5. Create Battery instance under Station
+    // 5. Create a device instance under Station
     let req = CreateInstanceRequest {
         instance_id: Some(1001),
-        instance_name: "battery_001".to_string(),
-        product_name: product_name.to_string(),
+        instance_name: "device_001".to_string(),
+        product_name: product.name.clone(),
         parent_id: Some(9901),
-        properties: fixtures::create_test_instance_properties(),
+        properties: std::collections::HashMap::new(),
     };
     instance_manager.create_instance(req).await?;
 
@@ -86,22 +87,20 @@ async fn test_measurement_routing_load_from_db() -> Result<()> {
         "#,
     )
     .bind(1001)
-    .bind("battery_001")
+    .bind("device_001")
     .bind(3001) // channel_id
     .bind("T")  // telemetry
     .bind(1)    // channel point 1
-    .bind(1)    // maps to measurement point 1
+    .bind(measurement_id)
     .execute(env.pool())
     .await?;
 
-    // 7. Verify the routing record is created
-    let routing_count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM measurement_routing WHERE instance_id = ?")
-            .bind(1001)
-            .fetch_one(env.pool())
-            .await?;
-
-    assert_eq!(routing_count, 1, "Should have 1 routing record");
+    let routes = instance_manager.get_measurement_routing(1001).await?;
+    assert_eq!(routes.len(), 1);
+    assert_eq!(routes[0].measurement_id, measurement_id);
+    assert_eq!(routes[0].channel_id, Some(3001));
+    assert_eq!(routes[0].channel_type.as_deref(), Some("T"));
+    assert_eq!(routes[0].channel_point_id, Some(1));
 
     env.cleanup().await?;
     Ok(())
@@ -112,8 +111,11 @@ async fn test_measurement_routing_load_from_db() -> Result<()> {
 async fn test_action_routing_load_from_db() -> Result<()> {
     let env = TestEnv::create().await?;
 
-    // Use built-in product "Battery"
-    let product_name = "Battery";
+    let product = get_builtin_products()
+        .iter()
+        .find(|product| product.product_type != "Station" && !product.actions.is_empty())
+        .context("catalog must contain a device product with an action for the test")?;
+    let action_id = product.actions[0].id;
 
     let product_loader = Arc::new(ProductLoader::new(env.pool().clone()));
 
@@ -140,10 +142,10 @@ async fn test_action_routing_load_from_db() -> Result<()> {
 
     let req = CreateInstanceRequest {
         instance_id: Some(1001),
-        instance_name: "battery_001".to_string(),
-        product_name: product_name.to_string(),
+        instance_name: "device_001".to_string(),
+        product_name: product.name.clone(),
         parent_id: Some(9901),
-        properties: fixtures::create_test_instance_properties(),
+        properties: std::collections::HashMap::new(),
     };
     instance_manager.create_instance(req).await?;
 
@@ -170,22 +172,20 @@ async fn test_action_routing_load_from_db() -> Result<()> {
         "#,
     )
     .bind(1001)
-    .bind("battery_001")
-    .bind(1)    // action point 1
+    .bind("device_001")
+    .bind(action_id)
     .bind(3001) // channel_id
     .bind("C")  // control
     .bind(1)    // channel point 1
     .execute(env.pool())
     .await?;
 
-    // Verify the routing record
-    let routing_count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM action_routing WHERE instance_id = ?")
-            .bind(1001)
-            .fetch_one(env.pool())
-            .await?;
-
-    assert_eq!(routing_count, 1, "Should have 1 action routing record");
+    let routes = instance_manager.get_action_routing(1001).await?;
+    assert_eq!(routes.len(), 1);
+    assert_eq!(routes[0].action_id, action_id);
+    assert_eq!(routes[0].channel_id, Some(3001));
+    assert_eq!(routes[0].channel_type.as_deref(), Some("C"));
+    assert_eq!(routes[0].channel_point_id, Some(1));
 
     env.cleanup().await?;
     Ok(())
@@ -196,8 +196,11 @@ async fn test_action_routing_load_from_db() -> Result<()> {
 async fn test_multiple_routing_for_instance() -> Result<()> {
     let env = TestEnv::create().await?;
 
-    // Use built-in product "Battery"
-    let product_name = "Battery";
+    let product = fixtures::product_with_measurements(3);
+    let routes_to_insert: Vec<_> = (1u32..)
+        .zip(product.measurements.iter().take(3).map(|point| point.id))
+        .map(|(channel_point_id, measurement_id)| (Some(channel_point_id), measurement_id))
+        .collect();
 
     let product_loader = Arc::new(ProductLoader::new(env.pool().clone()));
 
@@ -224,10 +227,10 @@ async fn test_multiple_routing_for_instance() -> Result<()> {
 
     let req = CreateInstanceRequest {
         instance_id: Some(1001),
-        instance_name: "battery_001".to_string(),
-        product_name: product_name.to_string(),
+        instance_name: "device_001".to_string(),
+        product_name: product.name.clone(),
         parent_id: Some(9901),
-        properties: fixtures::create_test_instance_properties(),
+        properties: std::collections::HashMap::new(),
     };
     instance_manager.create_instance(req).await?;
 
@@ -246,7 +249,7 @@ async fn test_multiple_routing_for_instance() -> Result<()> {
     .await?;
 
     // Create multiple measurement routings
-    for channel_point_id in 1..=3 {
+    for &(channel_point_id, measurement_id) in &routes_to_insert {
         sqlx::query(
             r#"
             INSERT INTO measurement_routing
@@ -255,23 +258,21 @@ async fn test_multiple_routing_for_instance() -> Result<()> {
             "#,
         )
         .bind(1001)
-        .bind("battery_001")
+        .bind("device_001")
         .bind(3001)
         .bind("T")
         .bind(channel_point_id)
-        .bind(channel_point_id) // 1:1 mapping
+        .bind(measurement_id)
         .execute(env.pool())
         .await?;
     }
 
-    // Verify multiple routing records
-    let routing_count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM measurement_routing WHERE instance_id = ?")
-            .bind(1001)
-            .fetch_one(env.pool())
-            .await?;
-
-    assert_eq!(routing_count, 3, "Should have 3 routing records");
+    let routes = instance_manager.get_measurement_routing(1001).await?;
+    let loaded_routes: Vec<_> = routes
+        .iter()
+        .map(|route| (route.channel_point_id, route.measurement_id))
+        .collect();
+    assert_eq!(loaded_routes, routes_to_insert);
 
     env.cleanup().await?;
     Ok(())

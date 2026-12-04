@@ -61,6 +61,8 @@ pub mod redis_state;
 pub mod reload;
 pub mod routes;
 pub mod routing_loader;
+#[cfg(test)]
+mod test_products;
 
 // Rule Engine - local routes module
 pub mod rule_routes;

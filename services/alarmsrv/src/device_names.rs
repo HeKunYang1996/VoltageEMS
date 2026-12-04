@@ -176,6 +176,7 @@ mod tests {
     use super::*;
     use common::test_utils::schema::{init_comsrv_schema, init_modsrv_schema};
     use sqlx::sqlite::SqlitePoolOptions;
+    use voltage_model::product_lib::get_builtin_products;
 
     async fn test_pool() -> SqlitePool {
         let pool = SqlitePoolOptions::new()
@@ -190,21 +191,34 @@ mod tests {
     #[tokio::test]
     async fn resolves_instance_device_and_point_name() {
         let pool = test_pool().await;
+        let device_name = "test-instance";
+        // Prefer a point with a unit and a higher ID to exercise the lookup and unit propagation.
+        let (product, point) = get_builtin_products()
+            .iter()
+            .flat_map(|product| {
+                product
+                    .measurements
+                    .iter()
+                    .map(move |point| (product, point))
+            })
+            .max_by_key(|(_, point)| (!point.unit.is_empty(), point.id))
+            .expect("at least one built-in measurement point");
+
         sqlx::query(
             "INSERT INTO instances (instance_id, instance_name, product_name) VALUES (?, ?, ?)",
         )
         .bind(42i64)
-        .bind("ESS-Battery-1")
-        .bind("Battery")
+        .bind(device_name)
+        .bind(&product.name)
         .execute(&pool)
         .await
         .unwrap();
 
-        // Battery.M[6] = {"id":7,"name":"SOC","unit":"%"}
-        let names = resolve(&pool, "inst", 42, "M", 7).await;
-        assert_eq!(names.device_name, Some("ESS-Battery-1".to_string()));
-        assert_eq!(names.point_name, Some("SOC".to_string()));
-        assert_eq!(names.unit, Some("%".to_string()));
+        let names = resolve(&pool, "inst", 42, "M", i64::from(point.id)).await;
+        let expected_unit = (!point.unit.is_empty()).then_some(point.unit.as_str());
+        assert_eq!(names.device_name_ref(), Some(device_name));
+        assert_eq!(names.point_name_ref(), Some(point.name.as_str()));
+        assert_eq!(names.unit_ref(), expected_unit);
     }
 
     #[tokio::test]

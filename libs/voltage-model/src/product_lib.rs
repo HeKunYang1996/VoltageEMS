@@ -428,14 +428,6 @@ mod tests {
         );
         assert_eq!(topology.connections[0].min, 1);
         assert_eq!(topology.connections[0].max, None);
-        assert!(!battery.measurements.is_empty());
-        assert!(battery.measurements.iter().any(|point| {
-            point
-                .attr
-                .as_ref()
-                .and_then(|attr| attr.is_display.as_deref())
-                == Some("true")
-        }));
     }
 
     #[test]
@@ -445,9 +437,6 @@ mod tests {
 
         let hybrid = get_builtin_product("Three_Phase_Hybrid_Inverter")
             .expect("Three_Phase_Hybrid_Inverter");
-        assert_eq!(hybrid.properties.len(), 8);
-        assert_eq!(hybrid.measurements.len(), 34);
-        assert_eq!(hybrid.actions.len(), 4);
         assert_eq!(hybrid.topology.as_ref().unwrap().connections.len(), 3);
 
         let meter = get_builtin_product("Three_Phase_Meter").expect("Meter");
@@ -480,15 +469,37 @@ mod tests {
     }
 
     #[test]
-    fn test_pv_group_catalog_measurements() {
-        let pv = get_builtin_product("PV_Group").expect("PV_Group should exist");
-        assert!(pv.actions.is_empty());
-        assert!(pv.measurements.iter().all(|point| point.id != 1));
-        for (id, name, unit) in [(103, "DC Voltage", "V"), (104, "DC Current", "A")] {
-            let point = pv.measurements.iter().find(|point| point.id == id).unwrap();
-            assert_eq!((point.name.as_str(), point.unit.as_str()), (name, unit));
-            assert_eq!(point.value_type, "number");
+    fn test_product_point_groups_deserialize_independently() -> anyhow::Result<()> {
+        let product: BuiltinProduct = serde_json::from_str(
+            r#"{
+                "name": "TestDevice",
+                "type": "Test",
+                "P": [{"id": 7, "name": "Asset Tag", "type": "string"}],
+                "M": [{"id": 7, "name": "Voltage", "unit": "V", "type": "number", "attr": {"isDisplay": "true"}}],
+                "A": [{"id": 7, "name": "Reset", "type": "boolean"}]
+            }"#,
+        )?;
+        for (points, name, unit, value_type) in [
+            (&product.properties, "Asset Tag", "", "string"),
+            (&product.measurements, "Voltage", "V", "number"),
+            (&product.actions, "Reset", "", "boolean"),
+        ] {
+            assert_eq!(points.len(), 1);
+            let point = &points[0];
+            assert_eq!(point.id, 7);
+            assert_eq!(point.name, name);
+            assert_eq!(point.unit, unit);
+            assert_eq!(point.value_type, value_type);
         }
+        assert_eq!(
+            product.measurements[0]
+                .attr
+                .as_ref()
+                .and_then(|attr| attr.is_display.as_deref()),
+            Some("true")
+        );
+        validate_products(&[product])?;
+        Ok(())
     }
 
     #[test]

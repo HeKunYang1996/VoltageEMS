@@ -516,7 +516,7 @@ impl<R: Rtdb + 'static> InstanceManager<R> {
 #[allow(clippy::disallowed_methods)] // Test code - unwrap is acceptable
 mod tests {
     use super::*;
-    use crate::product_loader::ProductLoader;
+    use crate::test_products::{TEST_PRODUCT, product_loader_with_fixture};
     use common::FourRemote;
     use sqlx::SqlitePool;
     use std::collections::HashMap;
@@ -538,10 +538,6 @@ mod tests {
             .await
             .unwrap();
 
-        // Note: measurement_points and action_points tables are no longer needed.
-        // Validation tests now use built-in product definitions from voltage-model crate
-        // (Battery has 19 measurements + 3 actions, PCS has its own set, etc.)
-
         (temp_dir, pool)
     }
 
@@ -549,7 +545,7 @@ mod tests {
     fn create_test_instance_manager(pool: SqlitePool) -> InstanceManager<voltage_rtdb::MemoryRtdb> {
         let rtdb = create_test_rtdb();
         let routing_cache = Arc::new(RoutingCache::new());
-        let product_loader = Arc::new(ProductLoader::new(pool.clone()));
+        let product_loader = product_loader_with_fixture(pool.clone());
 
         let dispatch: Arc<dyn crate::infra::shm_dispatch::ActionDispatch> =
             Arc::new(crate::infra::shm_dispatch::NoopDispatch);
@@ -615,9 +611,8 @@ mod tests {
         let (_temp_dir, pool) = create_test_database().await;
         let manager = create_test_instance_manager(pool.clone());
 
-        // Create Battery under the real Station instance; ESS is catalog-only.
         let ess_id = setup_hierarchy(&manager).await;
-        create_test_instance(&manager, 1001, "battery_test", "Battery", Some(ess_id)).await;
+        create_test_instance(&manager, 1001, "device_test", TEST_PRODUCT, Some(ess_id)).await;
 
         // Create channel (required for routing FK)
         create_test_channel(&pool, 3001, "test_channel").await;
@@ -642,10 +637,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn pv_bindings_follow_the_current_catalog() {
+    async fn bindings_for_missing_catalog_points_can_only_be_disabled() {
         let (_temp_dir, pool) = create_test_database().await;
         let manager = create_test_instance_manager(pool.clone());
-        create_test_instance(&manager, 1001, "pv_test", "PV_Group", None).await;
+        create_test_instance(&manager, 1001, "device_test", TEST_PRODUCT, None).await;
         create_test_channel(&pool, 3001, "test_channel").await;
 
         let request = |point_id| crate::dto::SinglePointRoutingRequest {
@@ -654,40 +649,42 @@ mod tests {
             channel_point_id: Some(point_id),
             enabled: true,
         };
-        for point_id in [103, 104] {
+        for point_id in [2, 3] {
             manager
                 .upsert_measurement_routing(1001, point_id, request(point_id))
                 .await
                 .unwrap();
         }
+        let missing_point_id = 9999;
         let error = manager
-            .upsert_measurement_routing(1001, 1, request(1))
+            .upsert_measurement_routing(1001, missing_point_id, request(missing_point_id))
             .await
             .unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("Measurement point 1 is not defined")
-        );
+        assert!(error.to_string().contains(&format!(
+            "Measurement point {missing_point_id} is not defined"
+        )));
 
         // Outdated bindings may be disabled even if the point is gone.
         sqlx::query(
             "INSERT INTO measurement_routing
              (instance_id, instance_name, measurement_id, channel_id, channel_type, channel_point_id, enabled)
-             VALUES (1001, 'pv_test', 1, 3001, 'T', 1, 1)",
+             VALUES (1001, 'device_test', ?, 3001, 'T', 1, 1)",
         )
+        .bind(missing_point_id)
         .execute(&pool)
         .await
         .unwrap();
         assert_eq!(
             manager
-                .toggle_measurement_routing(1001, 1, false)
+                .toggle_measurement_routing(1001, missing_point_id, false)
                 .await
                 .unwrap(),
             1
         );
         assert!(matches!(
-            manager.toggle_measurement_routing(1001, 1, true).await,
+            manager
+                .toggle_measurement_routing(1001, missing_point_id, true)
+                .await,
             Err(crate::error::ModSrvError::InvalidData(_))
         ));
         assert_eq!(
@@ -702,7 +699,7 @@ mod tests {
         let manager = create_test_instance_manager(pool.clone());
 
         let ess_id = setup_hierarchy(&manager).await;
-        create_test_instance(&manager, 1001, "battery_test", "Battery", Some(ess_id)).await;
+        create_test_instance(&manager, 1001, "device_test", TEST_PRODUCT, Some(ess_id)).await;
 
         // Try to create measurement routing with Control type (invalid)
         let request = crate::dto::SinglePointRoutingRequest {
@@ -729,7 +726,7 @@ mod tests {
         let manager = create_test_instance_manager(pool.clone());
 
         let ess_id = setup_hierarchy(&manager).await;
-        create_test_instance(&manager, 1001, "battery_test", "Battery", Some(ess_id)).await;
+        create_test_instance(&manager, 1001, "device_test", TEST_PRODUCT, Some(ess_id)).await;
 
         // Create unbound routing (all channel fields are None, enabled=true so we can verify)
         let request = crate::dto::SinglePointRoutingRequest {
@@ -758,9 +755,8 @@ mod tests {
         let (_temp_dir, pool) = create_test_database().await;
         let manager = create_test_instance_manager(pool.clone());
 
-        // Setup hierarchy and use PCS product which has action points
         let ess_id = setup_hierarchy(&manager).await;
-        create_test_instance(&manager, 2001, "pcs_test", "Three_Phase_PCS", Some(ess_id)).await;
+        create_test_instance(&manager, 2001, "device_test", TEST_PRODUCT, Some(ess_id)).await;
 
         // Create channel
         create_test_channel(&pool, 3002, "test_channel_2").await;
@@ -789,7 +785,7 @@ mod tests {
         let manager = create_test_instance_manager(pool.clone());
 
         let ess_id = setup_hierarchy(&manager).await;
-        create_test_instance(&manager, 2001, "pcs_test", "Three_Phase_PCS", Some(ess_id)).await;
+        create_test_instance(&manager, 2001, "device_test", TEST_PRODUCT, Some(ess_id)).await;
 
         // Try to create action routing with Telemetry type (invalid)
         let request = crate::dto::SinglePointRoutingRequest {
@@ -818,7 +814,7 @@ mod tests {
         let manager = create_test_instance_manager(pool.clone());
 
         let ess_id = setup_hierarchy(&manager).await;
-        create_test_instance(&manager, 1001, "battery_test", "Battery", Some(ess_id)).await;
+        create_test_instance(&manager, 1001, "device_test", TEST_PRODUCT, Some(ess_id)).await;
         create_test_channel(&pool, 3001, "test_channel").await;
 
         // Create routing first
@@ -849,7 +845,7 @@ mod tests {
         let manager = create_test_instance_manager(pool.clone());
 
         let ess_id = setup_hierarchy(&manager).await;
-        create_test_instance(&manager, 1001, "battery_test", "Battery", Some(ess_id)).await;
+        create_test_instance(&manager, 1001, "device_test", TEST_PRODUCT, Some(ess_id)).await;
 
         // Try to delete non-existent routing
         let rows_affected = manager.delete_measurement_routing(1001, 999).await.unwrap();
@@ -865,7 +861,7 @@ mod tests {
         let manager = create_test_instance_manager(pool.clone());
 
         let ess_id = setup_hierarchy(&manager).await;
-        create_test_instance(&manager, 1001, "battery_test", "Battery", Some(ess_id)).await;
+        create_test_instance(&manager, 1001, "device_test", TEST_PRODUCT, Some(ess_id)).await;
         create_test_channel(&pool, 3001, "test_channel").await;
 
         // Create routing (enabled)
@@ -928,7 +924,7 @@ mod tests {
         let manager = create_test_instance_manager(pool.clone());
 
         let ess_id = setup_hierarchy(&manager).await;
-        create_test_instance(&manager, 1001, "battery_test", "Battery", Some(ess_id)).await;
+        create_test_instance(&manager, 1001, "device_test", TEST_PRODUCT, Some(ess_id)).await;
         create_test_channel(&pool, 3001, "test_channel").await;
 
         // Create valid routing row
@@ -936,11 +932,11 @@ mod tests {
             channel_id: Some(3001),
             channel_type: Some(FourRemote::Telemetry),
             channel_point_id: Some(101),
-            measurement_id: 1, // Battery has measurement point 1
+            measurement_id: 1,
         };
 
         let result = manager
-            .validate_measurement_routing(&routing_row, "battery_test")
+            .validate_measurement_routing(&routing_row, "device_test")
             .await
             .unwrap();
 
@@ -954,7 +950,7 @@ mod tests {
         let manager = create_test_instance_manager(pool.clone());
 
         let ess_id = setup_hierarchy(&manager).await;
-        create_test_instance(&manager, 1001, "battery_test", "Battery", Some(ess_id)).await;
+        create_test_instance(&manager, 1001, "device_test", TEST_PRODUCT, Some(ess_id)).await;
         create_test_channel(&pool, 3001, "test_channel").await;
 
         // Create routing row with non-existent measurement point
@@ -966,7 +962,7 @@ mod tests {
         };
 
         let result = manager
-            .validate_measurement_routing(&routing_row, "battery_test")
+            .validate_measurement_routing(&routing_row, "device_test")
             .await
             .unwrap();
 
@@ -981,9 +977,8 @@ mod tests {
         let (_temp_dir, pool) = create_test_database().await;
         let manager = create_test_instance_manager(pool.clone());
 
-        // Setup hierarchy and use PCS which has both measurement and action points
         let ess_id = setup_hierarchy(&manager).await;
-        create_test_instance(&manager, 2001, "pcs_test", "Three_Phase_PCS", Some(ess_id)).await;
+        create_test_instance(&manager, 2001, "device_test", TEST_PRODUCT, Some(ess_id)).await;
         create_test_channel(&pool, 3001, "test_channel").await;
 
         // Create measurement routing

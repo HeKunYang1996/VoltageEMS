@@ -1,6 +1,7 @@
 #![allow(clippy::disallowed_methods)] // Test code - unwrap is acceptable
 
 use super::*;
+use crate::test_products::{TEST_PRODUCT, product_loader_with_fixture};
 use std::collections::HashMap;
 use tempfile::TempDir;
 
@@ -180,30 +181,45 @@ async fn test_create_hybrid_inverter_with_own_points() {
         .await
         .expect("Three_Phase_Hybrid_Inverter should create an instance");
 
-    assert_eq!(instance.measurement_mappings.unwrap().len(), 34);
-    assert_eq!(instance.action_mappings.unwrap().len(), 4);
+    let product = manager
+        .product_loader()
+        .get_product(instance.product_name())
+        .unwrap();
+    let measurements = instance.measurement_mappings.unwrap();
+    assert_eq!(measurements.len(), product.measurements.len());
+    assert!(
+        product
+            .measurements
+            .iter()
+            .all(|point| measurements.contains_key(&point.measurement_id))
+    );
+    let actions = instance.action_mappings.unwrap();
+    assert_eq!(actions.len(), product.actions.len());
+    assert!(
+        product
+            .actions
+            .iter()
+            .all(|point| actions.contains_key(&point.action_id))
+    );
 }
 
 #[tokio::test]
 async fn test_create_instance_with_properties() {
     let (_temp_dir, pool) = create_test_database().await;
-    // Use built-in product "PCS" instead of creating test product
-    let product_loader = create_test_product_loader(pool.clone());
+    let product_loader = product_loader_with_fixture(pool.clone());
     let rtdb = create_test_rtdb();
     let routing_cache = Arc::new(voltage_routing::RoutingCache::new());
     let manager = InstanceManager::new(pool, rtdb, routing_cache, product_loader, noop_dispatch());
     let ess_id = setup_hierarchy(&manager).await;
 
-    // Use real PCS PropertyTemplate names — unknown keys are now rejected
-    // at the schema level since v5.
     let mut properties = HashMap::new();
-    properties.insert("Max Power".to_string(), serde_json::json!(5000.0));
-    properties.insert("Rated AC Voltage".to_string(), serde_json::json!(800));
+    properties.insert("Capacity".to_string(), serde_json::json!(5000.0));
+    properties.insert("Voltage Rating".to_string(), serde_json::json!(800));
 
     let req = CreateInstanceRequest {
         instance_id: Some(2001),
         instance_name: "pcs_unit_01".to_string(),
-        product_name: "Three_Phase_PCS".to_string(),
+        product_name: TEST_PRODUCT.to_string(),
         parent_id: Some(ess_id),
         properties,
     };
@@ -214,11 +230,11 @@ async fn test_create_instance_with_properties() {
     let instance = result.unwrap();
     assert_eq!(instance.core.properties.len(), 2);
     assert_eq!(
-        instance.core.properties.get("Max Power").unwrap(),
+        instance.core.properties.get("Capacity").unwrap(),
         &serde_json::json!(5000.0)
     );
     assert_eq!(
-        instance.core.properties.get("Rated AC Voltage").unwrap(),
+        instance.core.properties.get("Voltage Rating").unwrap(),
         &serde_json::json!(800)
     );
 
@@ -239,40 +255,39 @@ async fn test_load_instance_points_returns_properties() {
     common::test_utils::schema::init_comsrv_schema(&pool)
         .await
         .expect("init comsrv schema");
-    let product_loader = create_test_product_loader(pool.clone());
+    let product_loader = product_loader_with_fixture(pool.clone());
     let rtdb = create_test_rtdb();
     let routing_cache = Arc::new(voltage_routing::RoutingCache::new());
     let manager = InstanceManager::new(pool, rtdb, routing_cache, product_loader, noop_dispatch());
     let ess_id = setup_hierarchy(&manager).await;
 
-    // Set two of the three-phase PCS property values and leave the others unset.
-    // Unset entries should come back with no `value`.
+    // Set two fixture property values and leave one unset.
     let mut properties = HashMap::new();
-    properties.insert("Max Power".to_string(), serde_json::json!(5000.0));
-    properties.insert("Rated AC Voltage".to_string(), serde_json::json!(800));
+    properties.insert("Capacity".to_string(), serde_json::json!(5000.0));
+    properties.insert("Voltage Rating".to_string(), serde_json::json!(800));
 
     manager
         .create_instance(CreateInstanceRequest {
             instance_id: Some(4001),
-            instance_name: "pcs_with_props".to_string(),
-            product_name: "Three_Phase_PCS".to_string(),
+            instance_name: "device_with_props".to_string(),
+            product_name: TEST_PRODUCT.to_string(),
             parent_id: Some(ess_id),
             properties,
         })
         .await
-        .expect("create PCS instance");
+        .expect("create test instance");
 
     let (measurements, actions, props) = manager
         .load_instance_points(4001)
         .await
         .expect("load_instance_points should succeed");
 
-    let daily = measurements
+    let power = measurements
         .iter()
-        .find(|point| point.measurement_id == 202)
+        .find(|point| point.measurement_id == 1)
         .unwrap();
     assert_eq!(
-        daily
+        power
             .attr
             .as_ref()
             .and_then(|attr| attr.monitor_visible.as_deref()),
@@ -283,30 +298,27 @@ async fn test_load_instance_points_returns_properties() {
     assert_eq!(start.enum_data[0].label, "Start");
     assert_eq!(start.enum_data[0].value, "");
 
-    // All 6 PCS templates should be present, in template order
-    assert_eq!(props.len(), 6, "PCS has 6 property templates");
+    assert_eq!(props.len(), 3, "each fixture property is returned");
 
     let by_name: HashMap<&str, &crate::dto::InstancePropertyPoint> =
         props.iter().map(|p| (p.name.as_str(), p)).collect();
 
-    let max_power = by_name
-        .get("Max Power")
-        .expect("Max Power template present");
-    assert_eq!(max_power.value, Some(serde_json::json!(5000.0)));
+    let capacity = by_name.get("Capacity").expect("Capacity template present");
+    assert_eq!(capacity.value, Some(serde_json::json!(5000.0)));
 
-    let max_voltage = by_name
-        .get("Rated AC Voltage")
-        .expect("Rated AC Voltage template present");
-    assert_eq!(max_voltage.value, Some(serde_json::json!(800)));
+    let voltage_rating = by_name
+        .get("Voltage Rating")
+        .expect("Voltage Rating template present");
+    assert_eq!(voltage_rating.value, Some(serde_json::json!(800)));
 
     // Unset property: template metadata present, value absent
-    let max_current_ac = by_name
-        .get("Rated Frequency")
-        .expect("Rated Frequency template present");
+    let serial_number = by_name
+        .get("Serial Number")
+        .expect("Serial Number template present");
     assert!(
-        max_current_ac.value.is_none(),
+        serial_number.value.is_none(),
         "unset property must omit value, got {:?}",
-        max_current_ac.value
+        serial_number.value
     );
 }
 
@@ -316,7 +328,7 @@ async fn test_upsert_single_property_writes_to_dedicated_table() {
     common::test_utils::schema::init_comsrv_schema(&pool)
         .await
         .expect("init comsrv schema");
-    let product_loader = create_test_product_loader(pool.clone());
+    let product_loader = product_loader_with_fixture(pool.clone());
     let rtdb = create_test_rtdb();
     let routing_cache = Arc::new(voltage_routing::RoutingCache::new());
     let manager = InstanceManager::new(pool, rtdb, routing_cache, product_loader, noop_dispatch());
@@ -326,19 +338,18 @@ async fn test_upsert_single_property_writes_to_dedicated_table() {
         .create_instance(CreateInstanceRequest {
             instance_id: Some(5001),
             instance_name: "pcs_single_prop".to_string(),
-            product_name: "Three_Phase_PCS".to_string(),
+            product_name: TEST_PRODUCT.to_string(),
             parent_id: Some(ess_id),
             properties: HashMap::new(),
         })
         .await
         .expect("create instance");
 
-    // PCS property_id=1 is "Max Power"
     let updated = manager
         .upsert_single_property(5001, 1, serde_json::json!(7500))
         .await
         .expect("upsert succeeds");
-    assert_eq!(updated.name, "Max Power");
+    assert_eq!(updated.name, "Capacity");
     assert_eq!(updated.value_type, "number");
     assert_eq!(updated.value, Some(serde_json::json!(7500)));
 
@@ -371,7 +382,7 @@ async fn test_upsert_single_property_rejects_unknown_id() {
     common::test_utils::schema::init_comsrv_schema(&pool)
         .await
         .expect("init comsrv schema");
-    let product_loader = create_test_product_loader(pool.clone());
+    let product_loader = product_loader_with_fixture(pool.clone());
     let rtdb = create_test_rtdb();
     let routing_cache = Arc::new(voltage_routing::RoutingCache::new());
     let manager = InstanceManager::new(pool, rtdb, routing_cache, product_loader, noop_dispatch());
@@ -381,14 +392,13 @@ async fn test_upsert_single_property_rejects_unknown_id() {
         .create_instance(CreateInstanceRequest {
             instance_id: Some(5002),
             instance_name: "pcs_bad_prop".to_string(),
-            product_name: "Three_Phase_PCS".to_string(),
+            product_name: TEST_PRODUCT.to_string(),
             parent_id: Some(ess_id),
             properties: HashMap::new(),
         })
         .await
         .unwrap();
 
-    // property_id 999 doesn't exist in PCS template
     let err = manager
         .upsert_single_property(5002, 999, serde_json::json!(42))
         .await
@@ -406,19 +416,19 @@ async fn test_delete_single_property_removes_row() {
     common::test_utils::schema::init_comsrv_schema(&pool)
         .await
         .expect("init comsrv schema");
-    let product_loader = create_test_product_loader(pool.clone());
+    let product_loader = product_loader_with_fixture(pool.clone());
     let rtdb = create_test_rtdb();
     let routing_cache = Arc::new(voltage_routing::RoutingCache::new());
     let manager = InstanceManager::new(pool, rtdb, routing_cache, product_loader, noop_dispatch());
     let ess_id = setup_hierarchy(&manager).await;
 
     let mut props = HashMap::new();
-    props.insert("Max Power".to_string(), serde_json::json!(5000.0));
+    props.insert("Capacity".to_string(), serde_json::json!(5000.0));
     manager
         .create_instance(CreateInstanceRequest {
             instance_id: Some(5003),
             instance_name: "pcs_del_prop".to_string(),
-            product_name: "Three_Phase_PCS".to_string(),
+            product_name: TEST_PRODUCT.to_string(),
             parent_id: Some(ess_id),
             properties: props,
         })
@@ -429,7 +439,7 @@ async fn test_delete_single_property_removes_row() {
         .delete_single_property(5003, 1)
         .await
         .expect("delete succeeds");
-    assert_eq!(updated.name, "Max Power");
+    assert_eq!(updated.name, "Capacity");
     assert!(updated.value.is_none());
 
     let count: i64 =

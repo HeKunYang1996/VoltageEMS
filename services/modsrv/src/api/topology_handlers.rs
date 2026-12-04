@@ -789,13 +789,14 @@ mod tests {
             Arc::new(ProductLoader::new(pool.clone())),
             dispatch.clone(),
         ));
+        let meter_product = manager.product_loader().get_product("Three_Phase_Meter")?;
         let state = Arc::new(AppState::new(Arc::default(), manager, dispatch));
 
         let Json(legacy) = get_station_topology(State(state.clone())).await?;
         let node = &legacy.data["flow_json"]["nodes"][0]["data"];
         assert_eq!(node["label"], "Meter");
-        assert_eq!(node["productDisplayName"], "Meter (Three Phase)");
-        assert_eq!(node["productType"], "Meter");
+        assert_eq!(node["productDisplayName"], meter_product.display_name);
+        assert_eq!(node["productType"], meter_product.product_type);
 
         let mut request = legacy.data;
         let node = &mut request["flow_json"]["nodes"][0]["data"];

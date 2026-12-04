@@ -361,7 +361,7 @@ impl<R: Rtdb> InstanceManager<R> {
 mod tests {
     use super::*;
     use crate::infra::shm_dispatch::NoopDispatch;
-    use crate::product_loader::ProductLoader;
+    use crate::test_products::{TEST_PRODUCT, product_loader_with_fixture};
     use std::sync::Arc;
     use voltage_rtdb::MemoryRtdb;
 
@@ -371,8 +371,9 @@ mod tests {
         common::test_utils::schema::init_modsrv_schema(&pool).await?;
         sqlx::query(
             "INSERT INTO instances (instance_id, instance_name, product_name)
-             VALUES (200, 'diesel', 'Three_Phase_Diesel'), (201, 'other', 'Three_Phase_Diesel')",
+             VALUES (200, 'diesel', ?1), (201, 'other', ?1)",
         )
+        .bind(TEST_PRODUCT)
         .execute(&pool)
         .await?;
         let rtdb = Arc::new(MemoryRtdb::new());
@@ -380,7 +381,7 @@ mod tests {
             pool.clone(),
             Arc::clone(&rtdb),
             Arc::new(voltage_routing::RoutingCache::new()),
-            Arc::new(ProductLoader::new(pool)),
+            product_loader_with_fixture(pool),
             Arc::new(NoopDispatch),
         );
 
@@ -431,7 +432,7 @@ mod tests {
         assert_eq!(shared[&200]["3"].key, Some(2));
         assert_eq!(shared[&200]["3"].timestamp_ms, Some(1000));
         assert_eq!(shared[&201]["3"].key, None);
-        assert!(!shared[&200].contains_key("101"));
+        assert!(!shared[&200].contains_key("1"));
         assert_eq!(
             rtdb.hash_get(&keyspace.instance_measurement_key(200), "3")
                 .await?,

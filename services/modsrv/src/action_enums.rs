@@ -174,7 +174,7 @@ mod tests {
     use crate::api::instance_management_handlers::execute_cloud_action;
     use crate::dto::CloudPointWriteRequest;
     use crate::infra::shm_dispatch::{ActionDispatch, DispatchOutcome};
-    use crate::product_loader::ProductLoader;
+    use crate::test_products::{TEST_PRODUCT, product_loader_with_fixture};
     use common::test_utils::schema::{init_comsrv_schema, init_modsrv_schema};
     use std::sync::{Arc, Mutex};
     use voltage_routing::{RouteContext, RoutingCache};
@@ -201,8 +201,9 @@ mod tests {
         init_modsrv_schema(&pool).await?;
         sqlx::query(
             "INSERT INTO instances (instance_id, instance_name, product_name)
-             VALUES (200, 'first', 'Three_Phase_Diesel'), (201, 'second', 'Three_Phase_Diesel')",
+             VALUES (200, 'first', ?1), (201, 'second', ?1)",
         )
+        .bind(TEST_PRODUCT)
         .execute(&pool)
         .await?;
         sqlx::query(
@@ -223,7 +224,7 @@ mod tests {
             pool.clone(),
             Arc::new(MemoryRtdb::new()),
             Arc::new(RoutingCache::new()),
-            Arc::new(ProductLoader::new(pool.clone())),
+            product_loader_with_fixture(pool.clone()),
             dispatch.clone(),
         );
         let request = |key: &str, value: &str| -> serde_json::Result<PointEnumValuesRequest> {

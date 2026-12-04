@@ -139,16 +139,15 @@ fn create_test_config() -> Result<ModsrvConfig> {
 
 /// Test data builders
 pub mod fixtures {
-    use super::*;
-    use serde_json::json;
+    use voltage_model::product_lib::{BuiltinProduct, get_builtin_products};
 
-    /// Create test instance properties
-    pub fn create_test_instance_properties() -> HashMap<String, serde_json::Value> {
-        let mut props = HashMap::new();
-        props.insert("Max Capacity".to_string(), json!(500));
-        props.insert("Min SOC".to_string(), json!(10));
-        props.insert("Max SOC".to_string(), json!(95));
-        props
+    pub fn product_with_measurements(minimum: usize) -> &'static BuiltinProduct {
+        get_builtin_products()
+            .iter()
+            .find(|product| {
+                product.product_type != "Station" && product.measurements.len() >= minimum
+            })
+            .expect("catalog must contain a device product with enough measurements for the test")
     }
 }
 

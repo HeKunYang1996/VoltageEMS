@@ -434,7 +434,7 @@ async fn invalid_cloud_json_and_redirects_do_not_activate_or_forward_key() {
 }
 
 #[tokio::test]
-async fn real_router_requires_login_and_accepts_every_role_with_uniform_masked_responses() {
+async fn real_router_requires_login_and_accepts_every_role() {
     use crate::{auth, config::GatewayConfig, db, state::AppState, ws::WsHub};
     use dashmap::DashMap;
     let directory = TempDir::new().unwrap();
@@ -449,6 +449,9 @@ async fn real_router_requires_login_and_accepts_every_role_with_uniform_masked_r
         .unwrap();
     db::create_tables(&db).await.unwrap();
     db::init_roles(&db).await.unwrap();
+    common::test_utils::schema::init_modsrv_schema(&db)
+        .await
+        .unwrap();
     let redis = common::redis::RedisClient::with_config_no_ping(common::redis::RedisPoolConfig {
         url: "redis://127.0.0.1:1".into(),
         min_idle: Some(0),
@@ -460,6 +463,7 @@ async fn real_router_requires_login_and_accepts_every_role_with_uniform_masked_r
     let config = Arc::new(GatewayConfig::default());
     let app = crate::build_router(Arc::new(AppState {
         cloud_link: link.clone(),
+        weather: crate::routes_weather::WeatherService::new().unwrap(),
         db: db.clone(),
         ws_hub: WsHub::new(rtdb.clone(), db.clone()),
         rtdb,
@@ -469,6 +473,7 @@ async fn real_router_requires_login_and_accepts_every_role_with_uniform_masked_r
     let gateway = serve(app).await;
     let client = reqwest::Client::new();
     let endpoint = format!("{}/api/v1/cloud-link", gateway.url);
+    let weather = format!("{}/api/v1/weather", gateway.url);
     let check = format!("{}/api/v1/internal/cloud-link/status", gateway.url);
     let check_serial = |serial: &str| client.get(&check).query(&[("device_sn", serial)]);
     assert_eq!(
@@ -477,6 +482,10 @@ async fn real_router_requires_login_and_accepts_every_role_with_uniform_masked_r
     );
     assert_eq!(
         client.get(&endpoint).send().await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        client.get(&weather).send().await.unwrap().status(),
         StatusCode::UNAUTHORIZED
     );
     assert_eq!(
@@ -495,6 +504,17 @@ async fn real_router_requires_login_and_accepts_every_role_with_uniform_masked_r
             .unwrap();
         let user = db::get_user_with_role(&db, id).await.unwrap().unwrap();
         let token = auth::create_access_token(&user, 0, &config.jwt_secret, 5).unwrap();
+        let weather_response = client
+            .get(&weather)
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(weather_response.status(), StatusCode::OK, "{role_name}");
+        let weather_data: Value = weather_response.json().await.unwrap();
+        assert_eq!(weather_data["success"], true);
+        assert_eq!(weather_data["data"]["status"], "unavailable");
+        assert_eq!(weather_data["data"]["reason"], "not_configured");
         let response = client
             .post(format!("{endpoint}/activate"))
             .bearer_auth(&token)

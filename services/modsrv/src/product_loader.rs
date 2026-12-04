@@ -355,40 +355,39 @@ mod tests {
     #[test]
     fn test_product_serialization_preserves_catalog_metadata() -> Result<()> {
         let products = product_lib::get_builtin_products();
-        let battery = product_lib::get_builtin_product("Battery").context("Missing Battery")?;
-        let json = serde_json::to_value(convert_builtin_to_product(battery, products))?;
+        for product in products {
+            let json = serde_json::to_value(convert_builtin_to_product(product, products))?;
+            assert_eq!(json["type"], product.product_type);
+            assert_eq!(
+                json["displayName"],
+                product
+                    .display_name
+                    .clone()
+                    .unwrap_or_else(|| product.name.replace('_', " "))
+            );
+            assert_eq!(json["topology"], serde_json::to_value(&product.topology)?);
+            assert!(json.get("defaultDisplayMeasureIds").is_none());
 
-        assert_eq!(json["type"], battery.product_type);
-        assert_eq!(
-            json["displayName"],
-            serde_json::to_value(&battery.display_name)?
-        );
-        assert_eq!(json["topology"], serde_json::to_value(&battery.topology)?);
-        assert!(json.get("defaultDisplayMeasureIds").is_none());
+            let measurements = json["measurements"]
+                .as_array()
+                .context("measurement array")?;
+            assert_eq!(measurements.len(), product.measurements.len());
+            for (actual, source) in measurements.iter().zip(&product.measurements) {
+                assert_eq!(actual["measurement_id"], source.id);
+                assert_eq!(actual["attr"], serde_json::to_value(&source.attr)?);
+            }
 
-        let daily_discharge = json["measurements"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|point| point["measurement_id"] == 202)
-            .unwrap();
-        assert_eq!(daily_discharge["attr"]["isDisplay"], "true");
-        assert_eq!(daily_discharge["attr"]["monitorVisible"], "false");
-        assert_eq!(
-            json["actions"][0]["enumData"],
-            serde_json::to_value(&battery.actions[0].enum_data)?
-        );
-
-        let load = product_lib::get_builtin_product("Three_Phase_Load")
-            .context("Missing Three_Phase_Load")?;
-        let json = serde_json::to_value(convert_builtin_to_product(load, products))?;
-        let voltage = json["measurements"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|point| point["measurement_id"] == 105)
-            .unwrap();
-        assert_eq!(voltage["attr"]["displayGroup"], "AC Voltage");
+            let actions = json["actions"].as_array().context("action array")?;
+            assert_eq!(actions.len(), product.actions.len());
+            for (actual, source) in actions.iter().zip(&product.actions) {
+                assert_eq!(actual["action_id"], source.id);
+                if source.enum_data.is_empty() {
+                    assert!(actual.get("enumData").is_none());
+                } else {
+                    assert_eq!(actual["enumData"], serde_json::to_value(&source.enum_data)?);
+                }
+            }
+        }
         Ok(())
     }
 }
