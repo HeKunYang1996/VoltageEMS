@@ -25,7 +25,6 @@ jobs:
       - name: Setup Environment
         uses: ./.gitea/actions/setup-rust-env
         with:
-          rust-components: clippy
           install-protoc: 'true'
 
       - name: Install cargo-nextest
@@ -77,9 +76,9 @@ jobs:
           echo "Building version $VERSION for ${{ matrix.arch }}"
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: ./.github/actions/setup-rust-toolchain
         with:
-          targets: ${{ matrix.target }}
+          target: ${{ matrix.target }}
 
       - name: Cache Cargo Dependencies
         uses: actions/cache@v4

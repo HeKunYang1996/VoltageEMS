@@ -2,10 +2,6 @@ name: 'Setup Rust Environment'
 description: 'Install dependencies and set up the Rust toolchain for Gitea Actions'
 
 inputs:
-  rust-components:
-    description: 'Rust components to install (comma-separated)'
-    required: false
-    default: ''
   install-protoc:
     description: 'Whether to install protoc'
     required: false
@@ -54,9 +50,7 @@ runs:
 
     # Setup Rust toolchain
     - name: Setup Rust
-      uses: dtolnay/rust-toolchain@stable
-      with:
-        components: ${{ inputs.rust-components }}
+      uses: ./.github/actions/setup-rust-toolchain
 
     # Cache Cargo dependencies
     - name: Cache Dependencies
