@@ -32,6 +32,7 @@ export interface CurrentAlarmData {
 
 // 鍘嗗彶鍛婅鏁版嵁绫诲瀷
 export interface HistoryAlarmData {
+  service_type?: string
   id: number
   rule_id: number
   rule_snapshot: RuleSnapshot // 触发时的规则快照（对象）

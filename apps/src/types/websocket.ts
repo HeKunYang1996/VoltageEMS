@@ -93,7 +93,10 @@ export interface DataUpdateMessage extends WebSocketMessage {
   data: {
     channel_id: number
     data_type: DataType
-    values: Record<string, number>
+    source?: 'inst' | 'comsrv'
+    /** inst M 的枚举点为枚举 key（数字），未映射或过期时为 null。 */
+    values: Record<string, number | string | null>
+    ts?: Record<string, number | string | null>
   }
 }
 
@@ -105,7 +108,9 @@ export interface DataBatchMessage extends WebSocketMessage {
         updates: Array<{
           channel_id: number
           data_type: DataType
-          values: Record<string, number>
+          source?: 'inst' | 'comsrv'
+          values: Record<string, number | string | null>
+          ts?: Record<string, number | string | null>
         }>
       }
     | {

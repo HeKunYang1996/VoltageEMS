@@ -20,7 +20,12 @@
 
         <el-form-item label="Role:" prop="role_id">
           <div class="role-group" ref="roleGroupRef">
-            <el-select v-model="form.role_id" fit-input-width placeholder="Select role" :append-to="roleGroupRef">
+            <el-select
+              v-model="form.role_id"
+              fit-input-width
+              placeholder="Select role"
+              :append-to="roleGroupRef"
+            >
               <el-option
                 v-for="item in roleOptions"
                 :key="item.value"
@@ -32,11 +37,7 @@
         </el-form-item>
 
         <!-- Status 独占一行，去除 inline 并设置宽00% -->
-        <el-form-item
-          v-if="mode === 'edit'"
-          label="Enabled:"
-          prop="is_active"
-        >
+        <el-form-item v-if="mode === 'edit'" label="Enabled:" prop="is_active">
           <el-switch v-model="form.is_active" />
         </el-form-item>
 
@@ -260,6 +261,4 @@ defineExpose({ open, close })
   width: 100%;
   display: flex;
 }
-
-
 </style>

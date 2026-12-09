@@ -31,9 +31,12 @@ export default function useTopologySubscribe(
   let subId = ''
 
   function resub() {
-    if (subId) { wsManager.unsubscribe(subId); subId = '' }
+    if (subId) {
+      wsManager.unsubscribe(subId)
+      subId = ''
+    }
     const ch = channels.value
-    if (!ch.length) return           // 拓扑未加载或该产品不存在时静默跳过
+    if (!ch.length) return // 拓扑未加载或该产品不存在时静默跳过
     subId = wsManager.subscribe({ ...config, channels: ch }, listeners)
   }
 
@@ -45,6 +48,9 @@ export default function useTopologySubscribe(
   watch(channels, resub)
 
   onUnmounted(() => {
-    if (subId) { wsManager.unsubscribe(subId); subId = '' }
+    if (subId) {
+      wsManager.unsubscribe(subId)
+      subId = ''
+    }
   })
 }

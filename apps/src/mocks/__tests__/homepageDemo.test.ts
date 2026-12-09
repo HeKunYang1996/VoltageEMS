@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
+  buildDemoAlarms,
   buildDemoChartData,
+  DEMO_STATION_RATINGS,
   isOffGridBalanced,
   snapshotToPointUpdates,
   type MicrogridSnapshot,
@@ -61,10 +63,21 @@ describe('mocks/homepageDemo.ts', () => {
 
   describe('buildDemoChartData', () => {
     it('produces an off-grid balanced snapshot at the latest timestep', () => {
-      const { snapshot } = buildDemoChartData()
-      expect(
-        isOffGridBalanced(snapshot.pvKw, snapshot.loadKw, snapshot.dgKw, snapshot.essKw),
-      ).toBe(true)
+      const { snapshot, lineChartSeries, energyChartSeries, xAxisData } = buildDemoChartData()
+      expect(isOffGridBalanced(snapshot.pvKw, snapshot.loadKw, snapshot.dgKw, snapshot.essKw)).toBe(
+        true,
+      )
+      expect(lineChartSeries.every((series) => series.data.length === xAxisData.length)).toBe(true)
+      expect(energyChartSeries.every((series) => series.data.length === xAxisData.length)).toBe(true)
+      expect(snapshot.pvKw).toBeLessThanOrEqual(DEMO_STATION_RATINGS[0].value)
+      expect(snapshot.dgKw).toBeLessThanOrEqual(DEMO_STATION_RATINGS[1].value)
+      expect(Math.abs(snapshot.essKw)).toBeLessThanOrEqual(100)
+      expect(snapshot.savingUsd).toBeCloseTo(snapshot.pvEnergyKwh * 0.12, 1)
+      expect(buildDemoAlarms(snapshot)).toMatchObject([
+        { deviceName: 'pv-group', alarmLevel: 'Warning Alarm' },
+      ])
+      expect(snapshot.pvKw).toBeGreaterThan(0)
+      expect(snapshot.dgKw).toBe(0)
     })
   })
 })

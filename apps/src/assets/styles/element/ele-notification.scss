@@ -6,34 +6,34 @@
 // Alarm Notification — base
 // ============================================
 .alarm-notification {
-  width: 3.6rem;
-  padding: 0.14rem 0.16rem 0.12rem;
-  border-width: 0.01rem;
+  width: 360px;
+  padding: 14px 16px 12px;
+  border-width: 1px;
   border-style: solid;
-  border-radius: 0.04rem;
+  border-radius: 4px;
   box-shadow: var(--vt-shadow-dialog);
 
   .el-notification__title {
-    font-size: 0.15rem;
+    font-size: 15px;
     font-weight: 700;
     line-height: 1.4;
     letter-spacing: 0.01em;
   }
 
   .el-notification__content {
-    font-size: 0.13rem;
+    font-size: 13px;
     color: var(--vt-text-primary);
-    margin-top: 0.08rem;
+    margin-top: 8px;
     line-height: 1.5;
   }
 
   .el-notification__icon {
-    font-size: 0.24rem;
-    margin-right: 0.1rem;
+    font-size: 24px;
+    margin-right: 10px;
   }
 
   .el-notification__closeBtn {
-    font-size: 0.15rem;
+    font-size: 15px;
     color: var(--vt-text-secondary);
 
     &:hover {
@@ -50,31 +50,31 @@
   border-color: var(--vt-notification-error-border) !important;
 
   .el-notification__title {
-    color: #ff8a80;
+    color: var(--vt-notification-error-title);
   }
 
   .el-notification__icon {
-    color: #ff8a80;
+    color: var(--vt-notification-error-title);
   }
 
   .el-notification__content {
-    color: #ffcdd2;
+    color: var(--vt-notification-error-content);
   }
 
   .alarm-notification-msg {
-    color: #ffcdd2;
+    color: var(--vt-notification-error-content);
   }
 
   .alarm-detail-btn {
-    background-color: #e53935;
-    color: #fff;
+    background-color: var(--vt-notification-error-border);
+    color: var(--vt-text-primary);
 
     &:hover {
-      background-color: #f44336;
+      background-color: var(--vt-notification-error-button-hover);
     }
 
     &:active {
-      background-color: #c62828;
+      background-color: var(--vt-notification-error-button-active);
     }
   }
 }
@@ -87,15 +87,15 @@
   border-color: var(--vt-notification-success-border) !important;
 
   .el-notification__title {
-    color: #a5d6a7;
+    color: var(--vt-notification-success-title);
   }
 
   .el-notification__icon {
-    color: #a5d6a7;
+    color: var(--vt-notification-success-title);
   }
 
   .el-notification__content {
-    color: #c8e6c9;
+    color: var(--vt-notification-success-content);
   }
 }
 
@@ -105,12 +105,12 @@
 .alarm-notification-content {
   display: flex;
   flex-direction: column;
-  gap: 0.08rem;
+  gap: 8px;
 }
 
 .alarm-notification-msg {
   display: block;
-  font-size: 0.13rem;
+  font-size: 13px;
   color: var(--vt-text-primary);
   line-height: 1.5;
   word-break: break-word;
@@ -119,13 +119,13 @@
 .alarm-notification-footer {
   display: flex;
   justify-content: flex-end;
-  margin-top: 0.04rem;
+  margin-top: 4px;
 }
 
 .alarm-detail-btn {
-  padding: 0.04rem 0.12rem;
+  padding: 4px 12px;
   border: none;
-  border-radius: 0.02rem;
+  border-radius: 2px;
   background-color: var(--vt-color-primary);
   color: var(--vt-text-primary);
   cursor: pointer;

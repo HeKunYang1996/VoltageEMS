@@ -1,7 +1,12 @@
 <template>
   <div class="sidebar" :class="{ collapse: globalStore.isCollapse }">
     <div class="sidebar__header" :class="{ collapse: globalStore.isCollapse }">
-      <div class="sidebar__header-img" :class="{ collapse: globalStore.isCollapse }"></div>
+      <img
+        class="sidebar__header-img"
+        :class="{ collapse: globalStore.isCollapse }"
+        :src="sidebarLogo"
+        alt="Voltage MGS"
+      />
     </div>
 
     <nav class="sidebar__nav">
@@ -60,6 +65,7 @@
 </template>
 
 <script setup lang="ts">
+import sidebarLogo from '@/assets/images/home-topology/voltage-mgs.svg'
 import { useGlobalStore } from '@/stores/global'
 import { useRoute } from 'vue-router'
 import { getFilteredRoutesForSidebar } from '@/router/injector'
@@ -96,10 +102,10 @@ const handleShrink = () => {
   flex-direction: column;
   background: #54628c66;
   transition: width 0.3s ease-in-out;
-  width: 2.2rem;
+  width: var(--vt-nav-width);
 
   &.collapse {
-    width: 0.85rem;
+    width: var(--vt-nav-collapsed-width);
   }
 
   .sidebar__header {
@@ -110,17 +116,16 @@ const handleShrink = () => {
     margin: 0.2rem auto;
 
     .sidebar__header-img {
-      background-repeat: no-repeat;
-      background-image: url('@/assets/images/sidebar-logo.png');
-      width: 1rem;
-      height: 0.686rem;
-      background-size: 100% 100%;
+      display: block;
+      width: 1.23rem;
+      height: 0.56rem;
+      margin-bottom: 0.13rem;
+      object-fit: contain;
 
       &.collapse {
-        background-image: url('@/assets/images/sidebar-logo-collapse.png');
         width: 0.5rem;
         height: 0.686rem;
-        background-size: 100% auto;
+        margin-bottom: 0;
       }
     }
   }
@@ -140,7 +145,11 @@ const handleShrink = () => {
 
   .sidebar__nav {
     flex: 1;
-    padding: 0.2rem;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+    padding: var(--vt-chrome-padding);
+    padding-top: 0.29rem;
 
     .sidebar__menu-item {
     }

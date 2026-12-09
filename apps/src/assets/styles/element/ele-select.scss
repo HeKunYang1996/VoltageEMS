@@ -8,7 +8,7 @@
 // ---------- Shared placeholders ----------
 %select-menu-item {
   height: var(--vt-control-height);
-  padding: 0 0.12rem;
+  padding: 0 var(--vt-select-option-padding);
   color: var(--vt-text-primary);
   font-size: var(--vt-font-size-base);
   font-weight: 300;
@@ -16,7 +16,8 @@
   background-color: transparent;
   cursor: pointer;
 
-  &:hover {
+  &:hover,
+  &.is-hovering {
     background-color: var(--vt-bg-hover);
   }
 
@@ -32,19 +33,19 @@
 }
 
 %select-empty-loading {
-  padding: var(--vt-space-5);
+  padding: var(--vt-card-padding);
   color: var(--vt-text-secondary);
   font-size: var(--vt-font-size-sm);
   text-align: center;
 }
 
 %select-group-title {
-  padding: var(--vt-space-2) var(--vt-space-4);
+  padding: var(--vt-spacing-sm) var(--vt-spacing-md);
   color: var(--vt-text-secondary);
   font-size: var(--vt-font-size-sm);
   font-weight: var(--vt-font-weight-medium);
-  background-color: rgba(84, 98, 140, 0.1);
-  border-bottom: 0.01rem solid var(--vt-border-color);
+  background-color: color-mix(in srgb, var(--vt-bg-input) 50%, transparent);
+  border-bottom: 1px solid var(--vt-border-color);
 }
 
 // ---------- Select trigger ----------
@@ -77,33 +78,46 @@
 // ---------- Select dropdown (teleported) ----------
 .el-select__popper.el-popper.is-light {
   @include popper.vt-popper-glass;
+  padding: 0;
+  max-width: calc(100vw - 2 * var(--vt-select-dropdown-viewport-gap));
 
   .el-select-dropdown {
     padding: 0;
-    overflow-y: auto;
+    overflow: hidden;
     box-shadow: none;
     border-radius: 0;
 
-    &::-webkit-scrollbar {
-      width: 0.06rem;
-    }
+    // ElScrollbar owns scrolling. Hide its native track; retain the custom bar
+    // only when content actually overflows.
+    .el-select-dropdown__wrap {
+      max-height: min(
+        var(--vt-select-dropdown-max-height),
+        calc(100dvh - var(--vt-control-height) - 2 * var(--vt-select-dropdown-viewport-gap))
+      );
+      overflow-x: hidden;
+      overflow-y: auto;
+      scrollbar-width: none;
 
-    &::-webkit-scrollbar-track {
-      background: transparent;
-    }
-
-    &::-webkit-scrollbar-thumb {
-      background-color: rgba(148, 166, 197, 0.3);
-      border-radius: 0.03rem;
-
-      &:hover {
-        background-color: rgba(148, 166, 197, 0.5);
+      &::-webkit-scrollbar {
+        display: none;
+        width: 0;
+        height: 0;
       }
     }
 
-    .el-select-dropdown__wrap {
-      max-height: 1.5rem;
-      overflow-y: auto;
+    .el-scrollbar {
+      --el-scrollbar-bg-color: var(--vt-scrollbar-thumb);
+      --el-scrollbar-hover-bg-color: var(--vt-scrollbar-thumb-hover);
+      --el-scrollbar-opacity: 1;
+      --el-scrollbar-hover-opacity: 1;
+    }
+
+    .el-scrollbar__bar.is-vertical {
+      width: var(--vt-select-scrollbar-width);
+    }
+
+    .el-scrollbar__bar.is-horizontal {
+      display: none;
     }
 
     .el-select-dropdown__list {
@@ -123,7 +137,8 @@
           white-space: nowrap;
         }
 
-        &.selected {
+        &.selected,
+        &.is-selected {
           color: var(--vt-text-primary);
           background-color: var(--vt-bg-hover);
         }
@@ -157,6 +172,7 @@
 // ---------- Dropdown menu (teleported) ----------
 .el-dropdown__popper.is-light {
   @include popper.vt-popper-glass;
+  padding: 0;
 
   .el-dropdown__list {
     margin: 0;
@@ -164,10 +180,10 @@
     box-shadow: none;
 
     .el-dropdown-menu {
-      min-width: 1.5rem;
-      max-height: 3.2rem;
+      min-width: 150px;
+      max-height: 320px;
       margin: 0;
-      padding: 0.2rem 0.1rem;
+      padding: 20px 10px;
       overflow-y: auto;
       border-radius: 0;
       background-color: transparent;
@@ -176,14 +192,14 @@
       .el-dropdown-menu__item {
         display: flex;
         align-items: center;
-        margin: 0.1rem 0;
-        padding: 0 0.1rem;
+        margin: 10px 0;
+        padding: 0 10px;
         color: var(--vt-text-primary);
         font-family: var(--vt-font-family-base);
         font-size: var(--vt-font-size-base);
         font-weight: var(--vt-font-weight-medium);
         background-color: transparent;
-        border: 0.01rem solid transparent;
+        border: 1px solid transparent;
 
         &:first-child {
           margin-top: 0;
@@ -216,13 +232,13 @@
     }
   }
 
-  >.el-popper__arrow {
-    top: -0.05rem;
+  > .el-popper__arrow {
+    top: -5px;
 
     &::before {
-      background-color: #192c53;
+      background-color: var(--vt-dialog-fixed-bg);
       border-color: var(--vt-border-color-dashed);
-      border-width: 0.01rem;
+      border-width: 1px;
       border-right: none;
       border-bottom: none;
       border-radius: 0;

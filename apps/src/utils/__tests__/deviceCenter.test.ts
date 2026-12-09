@@ -5,6 +5,9 @@ import {
   metricFor,
   overviewQuality,
   matchesDevice,
+  connectionState,
+  deviceKind,
+  deviceImageFileForProduct,
 } from '../deviceCenter'
 import type {
   DeviceInstance,
@@ -51,7 +54,29 @@ function overview(
 }
 
 describe('device center data model', () => {
-  it('shows and counts only saved topology devices, with PV subordinate to its connected inverter', () => {
+  it.each(['Fuel Level', 'Diesel Oil'])('shows diesel fuel level from a %s point', (name) => {
+    const diesel = { instance_id: 6, instance_name: 'Generator', product_name: 'Diesel' }
+    const result = buildDeviceOverview(
+      [diesel],
+      { nodes: [{ id: 'node-6', data: { instanceId: 6 } }], edges: [] },
+      {
+        Diesel: {
+          product_name: 'Diesel',
+          measurements: [
+            { measurement_id: 1, name: 'Diesel Power', unit: 'kW' },
+            { measurement_id: 13, name, unit: '%' },
+          ],
+        },
+      },
+      { 6: { values: { '13': 64 }, timestamps: { '13': now } } },
+      now,
+      true,
+    )
+
+    expect(result.devices[0].metrics[1]).toMatchObject({ id: 13, value: '64', unit: '%' })
+  })
+
+  it('shows every saved topology device including PV as an independent device', () => {
     const outside = {
       instance_id: 99,
       instance_name: 'Unused PV',
@@ -60,10 +85,26 @@ describe('device center data model', () => {
     }
     const outsideMeter = { instance_id: 100, instance_name: 'Unused Meter', product_name: 'Meter' }
     const result = overview([...instances, outside, outsideMeter])
-    expect(result.devices.map((d) => d.instance_id)).toEqual([2, 4, 5])
-    expect(result.devices[0].attachments.map((p) => p.instance_name)).toEqual(['Roof PV'])
-    expect(result.relations).toEqual([{ source: 2, target: 4 }])
-    expect(matchesDevice(result.devices[0], 'Roof PV')).toBe(true)
+    expect(result.devices.map((d) => d.instance_id)).toEqual([2, 3, 4, 5])
+    expect(result.devices.every((device) => device.attachments.length === 0)).toBe(true)
+    expect(result.devices.find((device) => device.instance_id === 3)).toMatchObject({
+      kind: 'pv',
+      typeLabel: 'PV group',
+      relatedIds: [2],
+    })
+    expect(result.devices[0].relatedIds).toEqual([3, 4])
+    expect(result.relations).toEqual([
+      { source: 3, target: 2 },
+      { source: 2, target: 4 },
+    ])
+    expect(result.topologyDevices.map((d) => d.instance_id).sort((a, b) => a - b)).toEqual([
+      2, 3, 4, 5,
+    ])
+    expect(result.topologyRelations).toContainEqual({ source: 3, target: 2 })
+    expect(
+      matchesDevice(result.devices.find((device) => device.instance_id === 3)!, 'Roof PV'),
+    ).toBe(true)
+    expect(matchesDevice(result.devices[0], 'Roof PV')).toBe(false)
   })
 
   it('never falls back to inventory when the saved topology is empty or unbound', () => {
@@ -76,10 +117,26 @@ describe('device center data model', () => {
 
   it('uses graph edges rather than parent_id, regardless of edge orientation', () => {
     const values = instances.map((i) => ({ ...i, parent_id: null }))
-    expect(overview(values).devices[0].attachments[0].instance_id).toBe(3)
+    expect(overview(values).devices[0].relatedIds).toEqual([3, 4])
     const disconnected = overview(instances, {}, { ...topology, edges: [] })
-    expect(disconnected.devices[0].attachments).toEqual([])
+    expect(disconnected.devices[0].relatedIds).toEqual([])
+    expect(disconnected.devices.some((device) => device.instance_id === 3)).toBe(true)
     expect(disconnected.relations).toEqual([])
+  })
+
+  it('keeps disconnected or shared PV devices accessible exactly once', () => {
+    const values = [
+      ...instances,
+      { instance_id: 6, instance_name: 'Second inverter', product_name: 'AC_Inverter' },
+    ]
+    const flow = {
+      nodes: [...topology.nodes, { id: 'node-6', data: { instanceId: 6 } }],
+      edges: [...topology.edges, { source: 'node-3', target: 'node-6' }],
+    }
+    const result = overview(values, {}, flow)
+    expect(result.devices.filter((device) => device.instance_id === 3)).toHaveLength(1)
+    expect(result.devices.find((device) => device.instance_id === 3)?.relatedIds).toEqual([2, 6])
+    expect(result.topologyDevices.filter((device) => device.instance_id === 3)).toHaveLength(1)
   })
 
   it('keeps a shared battery once and preserves both configured inverter connections', () => {
@@ -98,7 +155,7 @@ describe('device center data model', () => {
     const result = overview(values, {}, flow)
     expect(result.devices.filter((d) => d.instance_id === 4)).toHaveLength(1)
     expect(result.devices.find((d) => d.instance_id === 4)?.relatedIds).toEqual([2, 6])
-    expect(result.relations).toHaveLength(2)
+    expect(result.relations).toHaveLength(3)
   })
 
   it('uses product point IDs, preserves zero, and never invents values for missing data', () => {
@@ -112,6 +169,52 @@ describe('device center data model', () => {
         now,
       ).value,
     ).toBe('—')
+  })
+
+  it('distinguishes zero from missing values and keeps communication unknown for missing values', () => {
+    const point = { measurement_id: 41, name: 'Power', unit: 'kW' }
+    for (const raw of [0, '0', '0.0', -1]) {
+      expect(
+        metricFor(point, { values: { '41': raw }, timestamps: { '41': now } }, now),
+      ).toMatchObject({ available: true, unit: 'kW', quality: 'fresh' })
+    }
+    for (const raw of [undefined, null, '', ' ', '-', '—', '–', '--', 'N/A', ' NaN ', false]) {
+      const snapshot = { values: { '41': raw }, timestamps: { '41': now } }
+      expect(metricFor(point, snapshot, now)).toMatchObject({
+        value: '—',
+        available: false,
+        unit: '',
+        quality: 'missing',
+      })
+      expect(overview(instances, { 2: snapshot }).devices[0].connectionState.status).toBe('disconnected')
+    }
+    expect(
+      overview(instances, { 2: { values: { '41': 0 }, timestamps: { '41': now } } }).devices[0]
+        .connectionState.status,
+    ).toBe('disconnected')
+  })
+
+  it('treats zero source timestamps as uncollected rather than a measured zero', () => {
+    const point = { measurement_id: 41, name: 'Power', unit: 'kW' }
+    for (const ts of [0, '0']) {
+      for (const value of [0, '0', 12]) {
+        const snapshot = { values: { '41': value }, timestamps: { '41': ts } }
+        expect(metricFor(point, snapshot, now)).toMatchObject({
+          value: '—',
+          unit: '',
+          available: false,
+          timestamp: null,
+          quality: 'missing',
+        })
+        expect(overview(instances, { 2: snapshot }).devices[0].connectionState.status).toBe(
+          'disconnected',
+        )
+      }
+      expect(measurementTime(ts)).toBeNull()
+    }
+    expect(metricFor(point, { values: { '41': 0 }, timestamps: { '41': now } }, now)).toMatchObject(
+      { value: '0', unit: 'kW', available: true, quality: 'fresh' },
+    )
   })
 
   it('does not treat socket message arrival as proof of a fresh sample', () => {
@@ -128,22 +231,23 @@ describe('device center data model', () => {
     expect(overviewQuality([{ ...noTime, quality: 'fresh' }], false)).toBe('disconnected')
   })
 
-  it('derives connection state from websocket and readable measurements', () => {
-    const live = overview(instances, {
-      2: { values: { '41': 10 }, timestamps: { '41': now } },
+  it('aggregates complete, partial and unavailable EMS data', () => {
+    expect(connectionState([true, true])).toMatchObject({ status: 'connected', text: 'Connected' })
+    expect(connectionState([true, false])).toMatchObject({ status: 'partial' })
+    expect(connectionState([false, null])).toMatchObject({ status: 'disconnected' })
+    for (const states of [[], [null], [false, undefined]])
+      expect(connectionState(states)).toMatchObject({ status: 'disconnected' })
+    expect(connectionState([true, undefined])).toMatchObject({ status: 'partial' })
+    const snapshot = { 2: { values: { '41': 10 }, timestamps: { '41': now } } }
+    expect(overview(instances, snapshot).devices[0].connectionState.status).toBe('disconnected')
+    const result = buildDeviceOverview(instances, topology, products, snapshot, now, false, {
+      2: [true],
+      4: [false],
     })
-    expect(live.devices[0].connectionState).toMatchObject({ status: 'online', text: 'Online' })
-    expect(live.devices[1].connectionState).toMatchObject({ status: 'offline', text: 'Offline' })
-    const disconnected = overview(
-      instances,
-      { 2: { values: { '41': 10 }, timestamps: { '41': now } } },
-      topology,
-      false,
+    expect(result.devices[0].connectionState.status).toBe('connected')
+    expect(result.devices.find((device) => device.instance_id === 4)?.connectionState.status).toBe(
+      'disconnected',
     )
-    expect(disconnected.devices[0].connectionState).toMatchObject({
-      status: 'disconnected',
-      text: 'Disconnected',
-    })
   })
 
   it('normalizes source timestamps and flags future samples', () => {
@@ -159,5 +263,49 @@ describe('device center data model', () => {
         now,
       ).quality,
     ).toBe('unverified')
+  })
+})
+
+describe('enum points and split products', () => {
+  const ts = { '3': now - 1000 }
+  const runState = {
+    measurement_id: 3,
+    name: 'Start Stop Status',
+    type: 'enum',
+    enumData: [
+      { key: '1', label: 'Stopped', value: '11' },
+      { key: '2', label: 'Running', value: '22' },
+    ],
+  }
+
+  it('maps the pushed enum key to its label with a state tone', () => {
+    const metric = metricFor(runState, { values: { '3': 2 }, timestamps: ts }, now)
+    expect(metric).toMatchObject({ value: 'Running', available: true, tone: 'success', unit: '' })
+  })
+
+  it('treats null and unmatched keys as missing but keeps the metric in the state strip', () => {
+    for (const reading of [null, 22]) {
+      const metric = metricFor(runState, { values: { '3': reading }, timestamps: ts }, now)
+      expect(metric).toMatchObject({ value: '—', available: false, quality: 'missing', tone: 'info' })
+    }
+  })
+
+  it('carries displayGroup into the metric', () => {
+    const metric = metricFor(
+      { measurement_id: 103, name: 'DC Voltage', unit: 'V', attr: { displayGroup: 'DC' } },
+      { values: { '103': 12 }, timestamps: { '103': now } },
+      now,
+    )
+    expect(metric.group).toBe('DC')
+  })
+
+  it('resolves split single/three phase products by type or name', () => {
+    expect(deviceKind('Three_Phase_PCS')).toBe('pcs')
+    expect(deviceKind('Single_Phase_Diesel')).toBe('diesel')
+    expect(deviceKind('Three_Phase_AC_Inverter')).toBe('inverter')
+    expect(deviceKind('Custom_Box', 'PCS')).toBe('pcs')
+    expect(deviceKind('PV_Group', 'PV')).toBe('pv')
+    expect(deviceImageFileForProduct('Three_Phase_PCS')).toBe('pcs.svg')
+    expect(deviceImageFileForProduct('Three_Phase_Load')).toBe('three-phase-load.svg')
   })
 })

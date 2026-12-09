@@ -1,14 +1,8 @@
-.vt-glass-panel {
-  background: var(--vt-bg-glass);
-  border: 0.01rem solid transparent;
-  border-image: var(--vt-border-gradient) 1;
-  backdrop-filter: var(--vt-backdrop-blur);
-}
-
-.vt-glass-panel--strong {
-  background: var(--vt-bg-glass-strong);
-}
-
+/* ============================================================
+ * 以下内容同步自 @monarch/ems-color-tokens/patterns.css
+ * 同步时直接整段覆盖，勿在此区段内添加业务样式。
+ * ============================================================ */
+/* Page primitives from VoltageEMS. Sizes are design px; rem scaling is each app's pxtorem job. */
 .vt-page-shell {
   position: relative;
   z-index: 2;
@@ -22,27 +16,27 @@
 .vt-page-header {
   position: relative;
   z-index: 2;
-  padding-bottom: var(--vt-space-5);
-  border-bottom: 0.01rem solid var(--vt-border-color-soft);
+  padding-bottom: 20px;
+  border-bottom: 1px solid var(--vt-border-color-soft);
 }
 
 .vt-page-tabs {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: var(--vt-space-4);
+  gap: 16px;
 }
 
 .vt-page-tab-btn {
   display: inline-flex;
   align-items: center;
-  gap: 0.1rem;
+  gap: 10px;
 }
 
 .vt-page-tab-icon {
-  width: 0.16rem;
-  height: 0.16rem;
-  margin-right: var(--vt-space-2);
+  width: 16px;
+  height: 16px;
+  margin-right: 8px;
 }
 
 .vt-page-content {
@@ -52,19 +46,21 @@
   flex-direction: column;
 }
 
+/* 筛选条与下方表格/工作区的统一间距（勿在业务页再写 padding-bottom 覆盖） */
 .vt-toolbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--vt-space-4);
-  padding-bottom: var(--vt-space-5);
+  gap: 16px;
+  flex-shrink: 0;
+  padding-bottom: 20px;
 }
 
 .vt-toolbar__left,
 .vt-toolbar__right {
   display: flex;
   align-items: center;
-  gap: var(--vt-space-4);
+  gap: 16px;
 }
 
 .vt-toolbar__right {
@@ -87,16 +83,17 @@
 .vt-table-content {
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
 }
 
 .vt-pagination {
+  flex: none;
   position: relative;
   display: flex;
   justify-content: flex-end;
-  padding: var(--vt-space-5) 0;
+  padding: 20px 0;
 }
 
+/* 单行文本省略。业务侧直接加 class，勿在组件内复制同规则。 */
 .vt-ellipsis {
   display: block;
   overflow: hidden;
@@ -104,6 +101,7 @@
   white-space: nowrap;
 }
 
+/* 告警等级文字色，对应后端 warning_level 1/2/3。 */
 .alarm-level--1 {
   color: var(--vt-color-level-critical);
 }
@@ -114,4 +112,29 @@
 
 .alarm-level--3 {
   color: var(--vt-color-level-info);
+}
+
+/* ============================================================
+ * 以下为本端业务专属样式，不进 ems-color-tokens。
+ * 原因：依赖本端独有的旧玻璃态类名与卡片组合方式。
+ * ============================================================ */
+/* 通用模块卡片外框由 ems-components.css 提供。 */
+/* 替换 ModuleCard / 旧玻璃态（vt-glass-panel）默认边框 */
+.card.vt-module-panel,
+.device-monitor__tile.vt-module-panel {
+  border: none;
+  border-image: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+.vt-glass-panel {
+  background: var(--vt-bg-glass);
+  border: 1px solid transparent;
+  border-image: var(--vt-border-gradient) 1;
+  backdrop-filter: var(--vt-backdrop-blur);
+}
+
+.vt-glass-panel--strong {
+  background: var(--vt-bg-glass-strong);
 }

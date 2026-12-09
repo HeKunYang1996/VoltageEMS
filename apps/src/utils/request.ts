@@ -9,8 +9,13 @@ import { ref } from 'vue'
 import { useUserStore } from '@/stores/user'
 import { useGlobalStore } from '@/stores/global'
 
-// 存储所有pending的请求（使用 ref 包装 Map 以确保响应式）
-const pendingRequests = ref(new Map<string, any>())
+// 存储所有 pending 请求，按「请求实例 id」登记。
+// 旧实现按 URL+payload 的 key 登记：同 key 并发时后到者覆盖先到者，先到者完成/取消时
+// 又按同一 key 删除，会把后到者的记录一并删掉，导致 globalStore.loading 失真。
+const pendingRequests = ref(new Map<number, PendingRequestEntry>())
+// key → 最新的请求实例 id，仅用于「同 key 只看最后一次」的去抖定位
+const latestRequestIdByKey = new Map<string, number>()
+let requestSeq = 0
 
 // 更新全局 loading 状态的函数
 const updateGlobalLoading = () => {
@@ -67,6 +72,28 @@ const buildRequestKey = (config: any): string => {
   return `${method}-${url}-${payload}`
 }
 
+/**
+ * 是否为敏感请求：日志里不打印 config / 响应体。
+ * 登录、刷新 token 会携带凭证；用户/角色/设备变更可能含密码与密钥。
+ */
+const SENSITIVE_URL_PATTERNS = [
+  '/login',
+  '/refresh',
+  '/captcha',
+  '/sys_user',
+  '/sys_role',
+  '/password',
+  '/cloud-link',
+]
+
+const isSensitiveRequest = (config?: { url?: string }): boolean => {
+  const url = config?.url ?? ''
+  return SENSITIVE_URL_PATTERNS.some((pattern) => url.includes(pattern))
+}
+
+/** 统一日志开关：仅开发环境输出，避免生产环境泄露凭证与数据 */
+const canLog = (): boolean => import.meta.env.DEV
+
 // 定义响应数据的通用接口
 export interface ApiResponse<T = any> {
   code: number // 响应状态码
@@ -82,6 +109,34 @@ export interface RequestConfig extends AxiosRequestConfig {
   showSuccessMessage?: boolean // 是否显示成功消息，默认false
   skipGlobalLoading?: boolean // 是否跳过全局loading，默认false
   _isRefreshTokenRequest?: boolean // 是否为刷新token请求（内部使用，避免重复刷新）
+  /** 去重 key（同 key 只保留最后一次请求），内部使用 */
+  _requestKey?: string
+  /** 本次请求在 pendingRequests 中的唯一实例 id，内部使用 */
+  _requestId?: number
+}
+
+interface PendingRequestEntry {
+  cancelToken: ReturnType<typeof axios.CancelToken.source>
+  /** 去重 key，仅用于清理 latestRequestIdByKey，不参与 pending 删除 */
+  key: string
+}
+
+/**
+ * 从 pendingRequests 中移除指定请求。
+ *
+ * 只按「请求实例 id」删除自己的记录；key 索引只在仍指向自己时才清理，
+ * 这样同 key 的后来者不会被前一个请求的完成/取消误删。
+ */
+const removePendingRequest = (config?: any) => {
+  const requestId = config?._requestId as number | undefined
+  if (requestId === undefined) return
+
+  const entry = pendingRequests.value.get(requestId)
+  pendingRequests.value.delete(requestId)
+  if (entry && latestRequestIdByKey.get(entry.key) === requestId) {
+    latestRequestIdByKey.delete(entry.key)
+  }
+  updateGlobalLoading()
 }
 
 /**
@@ -120,23 +175,32 @@ const requestInterceptor = (config: any) => {
   const requestConfig = config as any
   const skipGlobalLoading = requestConfig.skipGlobalLoading === true
 
-  // 如果存在相同的pending请求，取消它（但需要检查是否跳过全局loading）
-  if (!skipGlobalLoading && pendingRequests.value.has(requestKey)) {
-    const cancelToken = pendingRequests.value.get(requestKey)
-    cancelToken.cancel('请求被取消')
-    pendingRequests.value.delete(requestKey)
-    updateGlobalLoading()
+  // 如果存在相同的pending请求，取消旧的那一条（同 key 只保留最后一次）
+  // 用实例 id 定位要顶掉的旧请求，不再按 key 直接删，避免误删后到者
+  if (!skipGlobalLoading) {
+    const staleId = latestRequestIdByKey.get(requestKey)
+    if (staleId !== undefined) {
+      const stale = pendingRequests.value.get(staleId)
+      if (stale) {
+        stale.cancelToken.cancel('请求被取消')
+        pendingRequests.value.delete(staleId)
+        updateGlobalLoading()
+      }
+    }
   }
 
   // 创建新的cancelToken
   const cancelToken = axios.CancelToken.source()
   config.cancelToken = cancelToken.token
-  // 将 requestKey 保存到 config 中，以便在错误处理时能够清除
+  // 记录 key（去抖定位）与实例 id（pending 清理），二者职责不同，不能混用
   config._requestKey = requestKey
+  const requestId = ++requestSeq
+  config._requestId = requestId
 
   // 如果配置了 skipGlobalLoading，则不添加到 pendingRequests
   if (!skipGlobalLoading) {
-    pendingRequests.value.set(requestKey, cancelToken)
+    pendingRequests.value.set(requestId, { cancelToken, key: requestKey })
+    latestRequestIdByKey.set(requestKey, requestId)
     updateGlobalLoading()
   }
 
@@ -154,21 +218,19 @@ const requestInterceptor = (config: any) => {
     }
   }
 
-  console.log(`[请求] ${config.method?.toUpperCase()} ${config.url}`, config)
+  const requestLabel = `[请求] ${config.method?.toUpperCase()} ${config.url}`
+  if (canLog()) {
+    // 敏感接口只打印 label，避免把 Authorization 头 / 密码打进控制台
+    if (isSensitiveRequest(config)) console.log(requestLabel)
+    else console.log(requestLabel, config)
+  }
   return config
 }
 
 const requestErrorInterceptor = (error: any) => {
   console.error('[请求错误]', error)
-  // 如果错误对象有 config，尝试清除 pendingRequests
-  const requestErrorConfig = error.config as any
-  if (error.config?._requestKey && !requestErrorConfig?.skipGlobalLoading) {
-    const requestKey = error.config._requestKey
-    if (pendingRequests.value.has(requestKey)) {
-      pendingRequests.value.delete(requestKey)
-      updateGlobalLoading()
-    }
-  }
+  // 如果错误对象有 config，清除该请求自己的 pending 记录
+  removePendingRequest(error?.config)
   ElMessage.error('Request configuration error')
   return Promise.reject(error)
 }
@@ -197,30 +259,34 @@ const processQueue = (error: any, token: string | null = null) => {
 }
 
 /**
+ * 后端错误体有多种形状：`{ message }`、modsrv 类型化错误 `{ error: { message } }`。
+ */
+export function extractServerMessage(data: any): string | undefined {
+  if (!data || typeof data !== 'object') return undefined
+  const nested = typeof data.error === 'object' ? data.error?.message : undefined
+  const message = nested || data.message
+  return typeof message === 'string' && message.trim() ? message : undefined
+}
+
+/**
  * 响应拦截器工厂函数
  * 创建统一的响应拦截器，避免代码重复
  */
 const createResponseInterceptor = (serviceInstance: any, logPrefix: string = '') => {
   // 响应成功时的处理
   const responseSuccessHandler = (response: any) => {
-    // 请求完成后，从pendingRequests中移除
-    // 优先使用 config._requestKey，如果没有则使用 buildRequestKey 生成
-    const requestKey = response.config?._requestKey || buildRequestKey(response.config)
-    const responseConfig = response.config as any
-    // 如果配置了 skipGlobalLoading，则不需要从 pendingRequests 中移除
-    if (!responseConfig?.skipGlobalLoading && requestKey && pendingRequests.value.has(requestKey)) {
-      pendingRequests.value.delete(requestKey)
-      updateGlobalLoading()
-    }
-
-    console.log(
-      `${logPrefix}[响应] ${response.config.method?.toUpperCase()} ${response.config.url}`,
-      response,
-    )
+    // 请求完成后，按实例 id 移除自己的 pending 记录
+    removePendingRequest(response.config)
 
     const { data } = response
     const customConfig = response.config as any
-    console.log(data)
+
+    if (canLog()) {
+      const responseLabel = `${logPrefix}[响应] ${response.config.method?.toUpperCase()} ${response.config.url}`
+      // 敏感接口不打印响应体（可能含 token、用户信息）
+      if (isSensitiveRequest(response.config)) console.log(responseLabel)
+      else console.log(responseLabel, response)
+    }
 
     // 检查业务状态码
     // 如果返回的是blob类型，直接认为请求成功，否则判断业务code或success
@@ -260,43 +326,19 @@ const createResponseInterceptor = (serviceInstance: any, logPrefix: string = '')
         default:
           break
       }
-      ElMessage.error(response.data.message || errorMessage)
-      return Promise.reject(new Error(errorMessage))
+      ElMessage.error(extractServerMessage(response.data) || errorMessage)
+      return Promise.reject(new Error(extractServerMessage(response.data) || errorMessage))
     }
   }
 
   // 响应失败时的处理
   const responseErrorHandler = async (error: any) => {
-    // 如果是取消请求的错误，尝试清除 pendingRequests
-    if (axios.isCancel(error)) {
-      console.log(`${logPrefix}[请求已取消] ${error.message}`)
-      // 尝试从 error.config 中获取 requestKey（Cancel 错误可能没有 config）
-      const cancelError = error as any
-      if (cancelError.config) {
-        const requestKey = cancelError.config._requestKey || buildRequestKey(cancelError.config)
-        const cancelConfig = cancelError.config as any
-        // 如果配置了 skipGlobalLoading，则不需要从 pendingRequests 中移除
-        if (
-          !cancelConfig?.skipGlobalLoading &&
-          requestKey &&
-          pendingRequests.value.has(requestKey)
-        ) {
-          pendingRequests.value.delete(requestKey)
-          updateGlobalLoading()
-        }
-      }
-      return Promise.reject(error)
-    }
+    // 无论取消还是失败，都按实例 id 移除该请求自己的 pending 记录
+    removePendingRequest(error?.config)
 
-    // 请求完成后，从pendingRequests中移除
-    // 优先使用 config._requestKey，如果没有则使用 buildRequestKey 生成
-    const requestKey =
-      error.config?._requestKey || (error.config ? buildRequestKey(error.config) : null)
-    const errorConfig = error.config as any
-    // 如果配置了 skipGlobalLoading，则不需要从 pendingRequests 中移除
-    if (!errorConfig?.skipGlobalLoading && requestKey && pendingRequests.value.has(requestKey)) {
-      pendingRequests.value.delete(requestKey)
-      updateGlobalLoading()
+    if (axios.isCancel(error)) {
+      if (canLog()) console.log(`${logPrefix}[请求已取消] ${error.message}`)
+      return Promise.reject(error)
     }
 
     console.error(`${logPrefix}[响应错误]`, error)
@@ -425,7 +467,7 @@ const createResponseInterceptor = (serviceInstance: any, logPrefix: string = '')
       // 请求配置出错
       errorMessage = error.message || 'Request configuration error'
     }
-    ElMessage.error(error.response?.data?.message || errorMessage)
+    ElMessage.error(extractServerMessage(error.response?.data) || errorMessage)
     return Promise.reject(error)
   }
 
@@ -553,11 +595,9 @@ class Request {
         params,
         responseType: 'blob',
       })
-      console.log('response', response)
       // 创建blob链接
       const blob = new Blob([response.data])
       const downloadUrl = window.URL.createObjectURL(blob)
-      console.log('downloadUrl', downloadUrl)
       // 创建下载链接
       const link = document.createElement('a')
       link.href = downloadUrl
@@ -581,10 +621,11 @@ class Request {
 
 // 取消所有pending请求的方法
 export const cancelAllPendingRequests = () => {
-  pendingRequests.value.forEach((cancelToken: any) => {
-    cancelToken.cancel('路由切换，请求被取消')
+  pendingRequests.value.forEach((entry) => {
+    entry.cancelToken.cancel('路由切换，请求被取消')
   })
   pendingRequests.value.clear()
+  latestRequestIdByKey.clear()
   updateGlobalLoading()
 }
 

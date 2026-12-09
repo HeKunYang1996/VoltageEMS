@@ -1,0 +1,63 @@
+// Text-entry controls share one fill, border and interaction policy.
+// Focus wins over hover; validation wins over focus; disabled wins over all.
+//
+// Fill must be declared here, not only in ele-input.scss: that file scopes to
+// `.el-input`, while `.el-date-editor.el-range-editor` renders `.el-input__wrapper`
+// without an `.el-input` ancestor. Its style entry also omits input/style, so no
+// Element Plus base rule supplies the fill either — it would fall back to transparent.
+.el-input.el-input .el-input__wrapper,
+.el-select.el-select .el-select__wrapper,
+.el-select-v2.el-select-v2 .el-select-v2__wrapper,
+.el-date-editor.el-range-editor.el-input__wrapper,
+.el-textarea.el-textarea .el-textarea__inner {
+  background-color: var(--vt-control-surface);
+  border: 1px solid var(--vt-control-border);
+  box-shadow: none;
+  transition:
+    border-color var(--vt-transition-fast),
+    background-color var(--vt-transition-fast);
+
+  &:hover,
+  &.is-hovering {
+    border-color: var(--vt-control-hover-border);
+    box-shadow: none;
+  }
+
+  &:focus,
+  &:focus-within,
+  &.is-focus,
+  &.is-focused,
+  &.is-active {
+    border-color: var(--vt-control-focus);
+    box-shadow: none;
+  }
+}
+
+.el-cascader.el-cascader.is-focus .el-input__wrapper {
+  border-color: var(--vt-control-focus);
+  box-shadow: none;
+}
+
+.el-form-item.el-form-item.is-error :is(
+  .el-input__wrapper,
+  .el-select__wrapper,
+  .el-select-v2__wrapper,
+  .el-range-editor,
+  .el-textarea__inner
+) {
+  border-color: var(--vt-control-error-border);
+  box-shadow: none;
+}
+
+.el-input.el-input.is-disabled .el-input__wrapper,
+.el-input-number.el-input-number.is-disabled .el-input__wrapper,
+.el-select.el-select .el-select__wrapper.is-disabled,
+.el-select-v2.el-select-v2.is-disabled .el-select-v2__wrapper,
+.el-select-v2.el-select-v2 .el-select-v2__wrapper.is-disabled,
+.el-date-editor.el-range-editor.el-input__wrapper.is-disabled,
+.el-textarea.el-textarea.is-disabled .el-textarea__inner {
+  border-color: var(--vt-control-disabled-border);
+  background-color: var(--vt-control-disabled-bg);
+  box-shadow: none;
+  cursor: not-allowed;
+}

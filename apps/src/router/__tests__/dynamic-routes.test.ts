@@ -18,7 +18,7 @@ describe('Dynamic Routes', () => {
     const devicesRoute = dynamicRoutes.find((route) => route.path === '/devices')
     expect(devicesRoute).toBeDefined()
     expect(devicesRoute?.meta?.isSubMenu).toBe(false)
-    expect(devicesRoute?.meta?.title).toBe('Device Center')
+    expect(devicesRoute?.meta?.title).toBe('Device')
     expect(devicesRoute?.children).toBeDefined()
     expect(devicesRoute?.children?.length).toBeGreaterThan(0)
   })

@@ -12,10 +12,10 @@
   --el-menu-hover-bg-color: transparent;
   --el-menu-hover-text-color: var(--vt-text-primary);
   --el-menu-active-color: var(--vt-text-primary);
-  --el-menu-item-height: 0.42rem;
+  --el-menu-item-height: var(--vt-nav-item-height);
   --el-menu-item-font-size: var(--vt-font-size-base);
   --el-menu-base-level-padding: var(--vt-space-5);
-  --el-menu-icon-width: 0.24rem;
+  --el-menu-icon-width: 24px;
   --el-menu-border-color: transparent;
 
   color: var(--vt-text-primary);
@@ -31,7 +31,7 @@
 
   // ---- Collapse mode ----
   &.el-menu--collapse {
-    width: 0.44rem;
+    width: 44px;
 
     .el-menu-item,
     .el-sub-menu__title {
@@ -43,14 +43,12 @@
     .el-sub-menu.is-active > .el-sub-menu__title,
     .el-menu-item.is-active,
     .el-menu-item.is-active:hover {
-      background: url('@/assets/images/sidebar-collapseTag-selected.png') center / 100% 100%
-        no-repeat;
+      background: var(--vt-nav-active-bg);
     }
 
     .el-menu-item:not(.is-active):hover,
     .el-sub-menu > .el-sub-menu__title:hover {
-      background: url('@/assets/images/sidebar-collapseTag-hover.png') center / 100% 100%
-        no-repeat;
+      background: var(--vt-bg-hover);
     }
   }
 
@@ -60,13 +58,13 @@
 
     .el-menu-item {
       justify-content: flex-start;
-      height: 0.36rem;
-      margin-bottom: 0.1rem;
-      padding-left: 0.55rem !important;
+      height: var(--vt-nav-child-height);
+      margin-bottom: 10px;
+      padding-left: 55px !important;
       color: var(--vt-text-primary);
-      font-size: 0.12rem;
+      font-size: 12px;
       font-weight: 700;
-      line-height: 0.36rem;
+      line-height: var(--vt-nav-child-height);
 
       &:hover {
         background: var(--vt-bg-hover);
@@ -74,8 +72,8 @@
       }
 
       &.is-active {
-        color: var(--vt-color-primary);
-        background: color-mix(in srgb, var(--vt-color-primary) 20%, transparent);
+        color: var(--vt-nav-child-active-text);
+        background: var(--vt-nav-child-active-bg);
       }
     }
   }
@@ -93,11 +91,11 @@
 .el-sub-menu__title {
   display: flex;
   align-items: center;
-  // height: 0.42rem !important;
-  margin-bottom: 0.28rem;
-  padding-left: 0.2rem;
-  // font-size: 0.14rem !important;
-  // line-height: 0.42rem !important;
+  // height: 42px !important;
+  margin-bottom: var(--vt-nav-item-gap);
+  padding-left: 20px;
+  // font-size: 14px !important;
+  // line-height: 42px !important;
   // background-color: transparent;
   border-radius: 0 !important;
 
@@ -107,18 +105,18 @@
 
   &:hover {
     color: var(--vt-text-primary);
-    background: url('@/assets/images/sidebar-tag-hover.png') center / 100% 100% no-repeat;
+    background: var(--vt-bg-hover);
   }
 }
 
 // ---- Active states ----
 .el-menu-item.is-active,
 .el-sub-menu.is-active > .el-sub-menu__title {
-  background: url('@/assets/images/sidebar-tag-selected.png') center / 100% 100% no-repeat;
+  background: var(--vt-nav-active-bg);
 }
 
 .el-menu-item-group .el-menu-item.is-active {
-  background: url('@/assets/images/sidebar-tag-selected.png') center / 100% 100% no-repeat;
+  background: var(--vt-nav-active-bg);
 }
 
 // ==============================
@@ -126,23 +124,23 @@
 // ==============================
 .el-popper.is-pure:has(.el-menu--vertical:first-child) {
   position: relative;
-  margin-left: 0.22rem;
-  background: var(--vt-bg-glass);
-  border: 0.01rem solid;
+  margin-left: 22px;
+  background: var(--vt-nav-popup-bg);
+  border: 1px solid;
   border-image: var(--vt-border-gradient-popper);
-  backdrop-filter: blur(1rem);
+  backdrop-filter: blur(100px);
 
   .el-menu--popup {
-    min-width: 2rem;
-    padding: 0.1rem 0.2rem;
+    min-width: 200px;
+    padding: 10px 20px;
     border-radius: 0;
 
     .el-menu-item {
-      height: 0.36rem;
-      margin-bottom: 0.1rem;
-      padding-left: 0.3rem;
-      font-size: 0.12rem;
-      line-height: 0.36rem;
+      height: var(--vt-nav-child-height);
+      margin-bottom: 10px;
+      padding-left: 30px;
+      font-size: 12px;
+      line-height: var(--vt-nav-child-height);
 
       &:hover {
         color: var(--vt-text-primary);
@@ -151,7 +149,7 @@
 
       &.is-active {
         color: var(--vt-text-primary);
-        background: color-mix(in srgb, var(--vt-color-primary) 20%, transparent);
+        background: var(--vt-nav-child-active-bg);
       }
     }
   }
@@ -160,14 +158,14 @@
   &::after {
     content: '';
     position: absolute;
-    top: 0.1rem;
-    left: -0.055rem;
+    top: 10px;
+    left: -5.5px;
     z-index: 99;
-    width: 0.1rem;
-    height: 0.1rem;
+    width: 10px;
+    height: 10px;
     background: linear-gradient(45deg, #374b73 50%, transparent 50%);
-    border-bottom: 0.01rem solid #415479;
-    border-left: 0.01rem solid #415479;
+    border-bottom: 1px solid #415479;
+    border-left: 1px solid #415479;
     transform: rotate(45deg);
   }
 }

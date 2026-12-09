@@ -1,6 +1,11 @@
 <template>
   <div class="alarm-records vt-page-shell">
     <LoadingBg :loading="loading">
+      <div v-if="instanceId !== null" class="alarm-records__device-scope">
+        <span>Current alarms for {{ deviceLabel }}</span>
+        <el-button text @click="openDevice">View device</el-button>
+        <el-button text @click="clearScope">Show all devices</el-button>
+      </div>
       <!-- toolbar -->
       <div class="alarm-records__toolbar vt-toolbar">
         <div class="alarm-records__toolbar-left vt-toolbar__left" ref="toolbarLeftRef">
@@ -27,6 +32,8 @@
       <!-- table -->
       <div class="alarm-records__table vt-table-shell">
         <el-table
+          v-table-overflow
+          height="100%"
           :data="tableData"
           class="alarm-records__table-content vt-table-content"
           table-layout="fixed"
@@ -35,11 +42,15 @@
           <el-table-column
             prop="rule_name"
             label="Rule Name"
-            min-width="160"
+            min-width="125"
             class-name="table-ellipsis"
             show-overflow-tooltip
-          />
-          <el-table-column prop="warning_level" label="Alarm Level" :min-width="160">
+          >
+            <template #default="{ row }">
+              <span class="table-ellipsis__text vt-ellipsis">{{ row.rule_name }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column prop="warning_level" label="Alarm Level" :min-width="120">
             <template #default="{ row }">
               <span class="alarm-records__table-level-text" :class="`alarm-level--${row.warning_level}`">
                 {{ levelTextList[row.warning_level as 1 | 2 | 3] || '-' }}
@@ -48,7 +59,7 @@
           </el-table-column>
           <el-table-column
             label="Device Name"
-            min-width="160"
+            min-width="125"
             class-name="table-ellipsis"
             show-overflow-tooltip
           >
@@ -58,7 +69,7 @@
           </el-table-column>
           <el-table-column
             label="Point Name"
-            min-width="140"
+            min-width="110"
             class-name="table-ellipsis"
             show-overflow-tooltip
           >
@@ -66,13 +77,13 @@
               <span class="table-ellipsis__text vt-ellipsis">{{ row.point_name || '-' }}</span>
             </template>
           </el-table-column>
-          <el-table-column label="Trigger Value" :min-width="140">
+          <el-table-column label="Trigger Value" :min-width="105">
             <template #default="{ row }">{{ formatValue(row.current_value, row.unit) }}</template>
           </el-table-column>
-          <el-table-column label="Condition" :min-width="140">
+          <el-table-column label="Condition" :min-width="105">
             <template #default="{ row }">{{ formatCondition(row) }}</template>
           </el-table-column>
-          <el-table-column label="Triggered Time" :min-width="180">
+          <el-table-column label="Triggered Time" :min-width="150">
             <template #default="{ row }">
               <span>{{ formatDateTime(row.triggered_at) }}</span>
             </template>
@@ -94,6 +105,7 @@
 <script setup lang="ts">
 import type { CurrentAlarmData } from '@/types/alarm'
 import { useTableData, type TableConfig } from '@/composables/useTableData'
+import { useDeviceAlarmScope } from '@/composables/useDeviceAlarmScope'
 
 import reloadIcon from '@/assets/icons/table-refresh.svg'
 import searchIcon from '@/assets/icons/table-search.svg'
@@ -103,10 +115,17 @@ const levelTextList = {
   3: 'Info Alarm',
 }
 const toolbarLeftRef = ref<HTMLElement | null>(null)
+const { instanceId, deviceLabel, fixedParams, clearScope, openDevice } =
+  useDeviceAlarmScope(() => {
+    tableData.value = []
+    pagination.total = 0
+    void fetchTableData(true)
+  })
 // table config
 const tableConfig: TableConfig = {
   listUrl: '/alarmApi/alerts',
   defaultPageSize: 20,
+  fixedParams,
 }
 
 // format trigger value with unit
@@ -163,6 +182,17 @@ const formatDateTime = (dateTime: number | string | null | undefined): string =>
 
 <style scoped lang="scss">
 .alarm-records {
+  &__device-scope {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.12rem;
+    padding-bottom: 0.16rem;
+    color: var(--vt-text-secondary);
+    font-size: var(--vt-font-size-sm);
+    > span { margin-right: auto; }
+    .el-button { margin-left: 0; }
+  }
   .alarm-records__toolbar {
     .alarm-records__toolbar-left {
       position: relative;
@@ -193,18 +223,6 @@ const formatDateTime = (dateTime: number | string | null | undefined): string =>
 
   :deep(.alarm-records__toolbar-form.el-form--inline .el-form-item) {
     margin-bottom: 0;
-  }
-
-  .alarm-level--1 {
-    color: var(--vt-color-level-critical);
-  }
-
-  .alarm-level--2 {
-    color: var(--vt-color-level-warning);
-  }
-
-  .alarm-level--3 {
-    color: var(--vt-color-level-info);
   }
 }
 </style>

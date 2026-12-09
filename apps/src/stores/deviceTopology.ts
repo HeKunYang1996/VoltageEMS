@@ -71,11 +71,19 @@ export interface BatterySystemGroup {
   displayName: string
 }
 
+// 新版产品库拆分了单相/三相产品，旧名保留以兼容已保存的拓扑。
 const LOGICAL_DEVICE_PRODUCTS: Record<LogicalTopologyDevice, string[]> = {
-  pv: ['AC_Inverter', 'Hybrid_Inverter'],
-  diesel: ['Diesel'],
-  battery: ['PCS', 'Battery'],
-  meterLoad: ['Meter'],
+  pv: [
+    'AC_Inverter',
+    'Hybrid_Inverter',
+    'Single_Phase_AC_Inverter',
+    'Three_Phase_AC_Inverter',
+    'Single_Phase_Hybrid_Inverter',
+    'Three_Phase_Hybrid_Inverter',
+  ],
+  diesel: ['Diesel', 'Single_Phase_Diesel', 'Three_Phase_Diesel'],
+  battery: ['PCS', 'Battery', 'Single_Phase_PCS', 'Three_Phase_PCS'],
+  meterLoad: ['Meter', 'Single_Phase_Meter', 'Three_Phase_Meter'],
 }
 
 /**

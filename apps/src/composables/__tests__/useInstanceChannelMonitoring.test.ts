@@ -84,6 +84,33 @@ describe('actual device channel monitoring', () => {
     expect(getPointsTables).not.toHaveBeenCalled()
   })
 
+  it('retries a failed channel load without reopening the device', async () => {
+    vi.mocked(getPointsTables).mockRejectedValueOnce(new Error('Offline'))
+    const { state } = setup()
+    await flushPromises()
+    expect(state.error.value).toBe(true)
+    state.refresh()
+    await flushPromises()
+    expect(state.error.value).toBe(false)
+    expect(state.leftTableData.value.map((point) => point.pointId)).toEqual([42, 99])
+  })
+
+  it('reports malformed native point tables as an error instead of an empty channel', async () => {
+    vi.mocked(getPointsTables).mockResolvedValue({ success: true, data: {} } as any)
+    const { state } = setup()
+    await flushPromises()
+    expect(state.error.value).toBe(true)
+    expect(state.leftTableData.value).toEqual([])
+  })
+
+  it('unsubscribes the active native channel when the dialog content unmounts', async () => {
+    setup()
+    await flushPromises()
+    vi.mocked(wsManager.unsubscribe).mockClear()
+    wrappers.pop()!.unmount()
+    expect(wsManager.unsubscribe).toHaveBeenCalledWith('subscription')
+  })
+
   it('switches between a device’s mapped channels and clears old values immediately', async () => {
     vi.mocked(getInstancePoints).mockResolvedValue(response([routing(7), routing(9)]))
     const { state } = setup()

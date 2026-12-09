@@ -50,9 +50,9 @@ describe('utils/topologyGraph.ts', () => {
     })
 
     it('returns empty when Meter is not connected to any Load product', () => {
-      expect(resolveMeterLoadNodeIds(nodes, [{ source: 'inverter-1', target: 'meter-pv' }])).toEqual(
-        [],
-      )
+      expect(
+        resolveMeterLoadNodeIds(nodes, [{ source: 'inverter-1', target: 'meter-pv' }]),
+      ).toEqual([])
       expect(resolveMeterLoadNodeIds(nodes, [])).toEqual([])
     })
 

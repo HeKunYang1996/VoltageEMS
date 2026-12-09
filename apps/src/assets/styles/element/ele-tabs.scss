@@ -5,41 +5,41 @@
 .el-tabs.el-tabs {
   --el-tabs-header-height: var(--vt-control-height-lg);
 
-  color: #fff;
+  color: var(--vt-text-primary);
 
   .el-tabs__header {
-    margin: 0 0 0.1rem;
+    margin: 0 0 10px;
 
     &.is-top {
-      height: 0.4rem;
+      height: 40px;
     }
 
     .el-tabs__nav-wrap {
       &:after {
-        height: 0.02rem;
-        background-color: #7a8092;
+        height: 2px;
+        background-color: var(--vt-tabs-border-color);
       }
 
       .el-tabs__nav-scroll {
         .el-tabs__nav {
-          height: 0.4rem;
-          line-height: 0.4rem;
+          height: 40px;
+          line-height: 40px;
 
           &.is-top {
-            // border: 0.01rem solid #7a8092;
+            // border: 1px solid var(--vt-tabs-border-color);
             border-radius: 0;
             border-bottom: none;
           }
 
           .el-tabs__item {
-            color: #fff;
-            font-size: 0.14rem;
-            height: 0.4rem;
-            line-height: 0.4rem;
-            padding: 0 0.2rem;
-            min-width: 1rem;
-            // border-left: 0.01rem solid #7a8092;
-            // border-bottom: 0.01rem solid transparent;
+            color: var(--vt-text-primary);
+            font-size: 14px;
+            height: 40px;
+            line-height: 40px;
+            padding: 0 20px;
+            min-width: 100px;
+            // border-left: 1px solid var(--vt-tabs-border-color);
+            // border-bottom: 1px solid transparent;
 
             // &:first-child {
             //   border-left: none;
@@ -47,8 +47,8 @@
 
             &.is-active {
               background-color: var(--vt-color-primary);
-              // border-bottom: 0.01rem solid #7a8092;
-              color: #fff;
+              // border-bottom: 1px solid var(--vt-tabs-border-color);
+              color: var(--vt-text-primary);
             }
           }
 

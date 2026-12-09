@@ -36,9 +36,15 @@ export interface MicrogridSnapshot {
 
 const INTERVAL_HOURS = 10 / 60
 const ESS_MAX_KW = 100
-const DG_MAX_KW = 180
+const DG_MAX_KW = 280
 const PV_PEAK_KW = 420
 const ESS_CAPACITY_KWH = 500
+
+export const DEMO_STATION_RATINGS = [
+  { id: 5, name: 'PV Rated Power', value: PV_PEAK_KW, unit: 'kW', icon: 'icon-pv-energy' },
+  { id: 6, name: 'Diesel generator rated power', value: DG_MAX_KW, unit: 'kW', icon: 'icon-diesel-energy' },
+  { id: 7, name: 'ESS Rated Capacity', value: ESS_CAPACITY_KWH, unit: 'kWh', icon: 'icon-ess-energy' },
+] as const
 
 const round1 = (v: number) => Number(v.toFixed(1))
 const round2 = (v: number) => Number(v.toFixed(2))
@@ -51,26 +57,14 @@ export function isOffGridBalanced(pv: number, load: number, dg: number, ess: num
   return Math.abs(pv + dg + ess - load) < 0.15
 }
 
-/** 根据当前快照生成 1 条 ESS 演示告警 */
-export function buildDemoAlarms(s: MicrogridSnapshot): DemoAlarmItem[] {
-  if (s.soc >= 88) {
-    return [
-      { id: 'demo-1', deviceName: 'ESS', alarmLevel: 'Info Alarm', alarmMsg: 'SOC near full' },
-    ]
-  }
-  if (s.soc <= 28) {
-    return [
-      {
-        id: 'demo-1',
-        deviceName: 'ESS',
-        alarmLevel: 'Warning Alarm',
-        alarmMsg: 'SOC below 25%',
-      },
-    ]
-  }
-  return [
-    { id: 'demo-1', deviceName: 'ESS', alarmLevel: 'Info Alarm', alarmMsg: 'Battery normal' },
-  ]
+/** The sample PV group is disconnected in the Device page, with an outdated reading. */
+export function buildDemoAlarms(_s: MicrogridSnapshot): DemoAlarmItem[] {
+  return [{
+    id: 'demo-1',
+    deviceName: 'pv-group',
+    alarmLevel: 'Warning Alarm',
+    alarmMsg: 'PV group data delayed',
+  }]
 }
 
 /** 确定性云遮波动 */
@@ -142,13 +136,15 @@ function balanceOffGrid(
   return { pv: Math.max(0, pv), load, ess, dg }
 }
 
-/** 离网场景逐步仿真 6 小时 */
-function simulateMicrogridSeries(points = 36) {
-  const now = dayjs()
+/** Simulate today's energy totals; the charts display the latest six hours. */
+function simulateMicrogridSeries() {
+  const now = dayjs().hour(12).minute(0).second(0).millisecond(0)
+  const start = now.startOf('day')
+  const steps = Math.max(1, Math.floor(now.diff(start, 'minute') / 10) + 1)
   let soc = 58
-  let cumPv = 12800
-  let cumDg = 3240
-  let cumUsed = 9480
+  let cumPv = 0
+  let cumDg = 0
+  let cumUsed = 0
 
   const xAxisData: string[] = []
   const pvSeries: number[] = []
@@ -159,14 +155,14 @@ function simulateMicrogridSeries(points = 36) {
   const essEnergy: number[] = []
   let lastSnapshot: MicrogridSnapshot | null = null
 
-  for (let i = points - 1; i >= 0; i--) {
-    const t = now.subtract(i * 10, 'minute')
+  for (let i = 0; i < steps; i++) {
+    const t = start.add(i * 10, 'minute')
     const hour = t.hour() + t.minute() / 60
     xAxisData.push(t.format('HH:mm'))
 
     const { pv, load, ess, dg } = balanceOffGrid(soc, pvAvailableKw(hour), loadKw(hour))
 
-    const deltaSoc = (-ess * INTERVAL_HOURS / ESS_CAPACITY_KWH) * 100
+    const deltaSoc = ((-ess * INTERVAL_HOURS) / ESS_CAPACITY_KWH) * 100
     soc = round1(Math.max(20, Math.min(95, soc + deltaSoc)))
 
     cumPv += pv * INTERVAL_HOURS
@@ -180,46 +176,64 @@ function simulateMicrogridSeries(points = 36) {
     dgEnergy.push(round2(dg * INTERVAL_HOURS))
     essEnergy.push(round2(Math.max(0, ess) * INTERVAL_HOURS))
 
-    if (i === 0) {
+    if (i === steps - 1) {
       lastSnapshot = {
         pvKw: pv,
         loadKw: load,
         dgKw: dg,
         essKw: ess,
         soc,
-        oilPct: 68.5,
+        oilPct: 71.9,
         pvVoltage: 398.2,
         essVoltage: 768.5,
         dgVoltage: 400.1,
         pvEnergyKwh: round1(cumPv),
         dgEnergyKwh: round1(cumDg),
         usedEnergyKwh: round1(cumUsed),
-        savingUsd: round2(cumPv * 0.12 + cumDg * 0.08),
+        savingUsd: round2(cumPv * 0.12),
       }
     }
   }
 
   return {
-    xAxisData,
-    pvSeries,
-    dgSeries,
-    essSeries,
-    pvEnergy,
-    dgEnergy,
-    essEnergy,
+    xAxisData: xAxisData.slice(-36),
+    pvSeries: pvSeries.slice(-36),
+    dgSeries: dgSeries.slice(-36),
+    essSeries: essSeries.slice(-36),
+    pvEnergy: pvEnergy.slice(-36),
+    dgEnergy: dgEnergy.slice(-36),
+    essEnergy: essEnergy.slice(-36),
     snapshot: lastSnapshot!,
   }
 }
 
-/** 快照 → homepage_batch 点位（拓扑/站点/设备数值一致） */
+/** One snapshot supplies the home energy cards and topology readings. */
 export function snapshotToPointUpdates(s: MicrogridSnapshot): DemoPointUpdate[] {
   return [
     { id: 1, name: 'PV Energy', values: s.pvEnergyKwh, unit: 'kWh', imgurl: 'icon-pv-energy' },
-    { id: 2, name: 'Diesel Energy', values: s.dgEnergyKwh, unit: 'kWh', imgurl: 'icon-diesel-energy' },
-    { id: 3, name: 'Energy Used', values: s.usedEnergyKwh, unit: 'kWh', imgurl: 'icon-energy-used' },
-    { id: 4, name: 'Saving Billing', values: s.savingUsd, unit: '$', imgurl: 'icon-saving-billing' },
+    {
+      id: 2,
+      name: 'DG Energy',
+      values: s.dgEnergyKwh,
+      unit: 'kWh',
+      imgurl: 'icon-diesel-energy',
+    },
+    {
+      id: 3,
+      name: 'Energy Used',
+      values: s.usedEnergyKwh,
+      unit: 'kWh',
+      imgurl: 'icon-energy-used',
+    },
+    {
+      id: 4,
+      name: 'Saving Billing',
+      values: s.savingUsd,
+      unit: '$',
+      imgurl: 'icon-saving-billing',
+    },
     { id: 5, name: 'PV Power', values: s.pvKw, unit: 'kW', imgurl: 'icon-pv-energy' },
-    { id: 6, name: 'Diesel Power', values: s.dgKw, unit: 'kW', imgurl: 'icon-diesel-energy' },
+    { id: 6, name: 'Diesel generator power', values: s.dgKw, unit: 'kW', imgurl: 'icon-diesel-energy' },
     { id: 7, name: 'ESS Power', values: s.essKw, unit: 'kW', imgurl: 'icon-ess-energy' },
     { id: 8, name: 'P', values: s.pvKw, unit: 'kW' },
     { id: 9, name: 'U', values: s.pvVoltage, unit: 'V' },

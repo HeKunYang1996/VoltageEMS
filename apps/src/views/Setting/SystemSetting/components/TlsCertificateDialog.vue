@@ -256,5 +256,4 @@ defineExpose({ open, close })
   color: #f56c6c;
   font-weight: 700;
 }
-
 </style>

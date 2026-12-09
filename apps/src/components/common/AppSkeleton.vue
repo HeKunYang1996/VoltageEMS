@@ -37,10 +37,7 @@ import LoadingBg from './LoadingBg.vue'
   height: 100vh;
   width: 100%;
   display: flex;
-  background-image: url('@/assets/images/simple-bg.png');
-  background-size: 100% 100%;
-  background-position: center;
-  background-repeat: no-repeat;
+  background-color: var(--vt-bg-app);
 }
 
 .app-skeleton__left {
@@ -51,8 +48,8 @@ import LoadingBg from './LoadingBg.vue'
 .app-skeleton__sidebar {
   height: 100%;
   padding: 0.2rem 0;
-  background: rgba(84, 98, 140, 0.4);
-  border-right: 0.01rem solid rgba(148, 166, 197, 0.36);
+  background: var(--vt-chrome-bg);
+  border-right: 0.01rem solid var(--vt-brand-aurora-30);
   display: flex;
   flex-direction: column;
   gap: 0.2rem;
@@ -67,9 +64,9 @@ import LoadingBg from './LoadingBg.vue'
 }
 
 .app-skeleton__logo-img {
-  width: 1rem;
-  height: 0.686rem;
-  background-image: url('@/assets/images/sidebar-logo.png');
+  width: 1.23rem;
+  height: 0.56rem;
+  background-image: url('@/assets/images/home-topology/voltage-mgs.svg');
   background-repeat: no-repeat;
   background-size: 100% 100%;
 }
@@ -106,8 +103,8 @@ import LoadingBg from './LoadingBg.vue'
   display: flex;
   align-items: center;
   justify-content: space-between;
-  background: rgba(84, 98, 140, 0.2);
-  border-bottom: 0.01rem solid rgba(148, 166, 197, 0.2);
+  background: var(--vt-chrome-bg);
+  border-bottom: 0.01rem solid var(--vt-brand-aurora-30);
 }
 
 .app-skeleton__header-title {

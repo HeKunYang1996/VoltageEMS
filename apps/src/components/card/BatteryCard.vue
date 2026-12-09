@@ -26,19 +26,12 @@ const propNumber = computed(() => {
   width: 100%;
   height: 100%;
   padding: 0.3rem;
-  background: rgba(84, 98, 140, 0.5);
+  background: var(--vt-card-bg);
   border: 0.01rem solid;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  border-image: linear-gradient(
-      117.64deg,
-      #94a6c5 2.73%,
-      rgba(148, 166, 197, 0) 31.73%,
-      rgba(148, 166, 197, 0.344221) 71.62%,
-      #94a6c5 97.67%
-    )
-    1;
+  border-image: var(--vt-card-border-gradient) 1;
   &.isOnly {
     justify-content: center;
     align-items: center;
@@ -47,13 +40,13 @@ const propNumber = computed(() => {
     font-family: Arimo;
     font-style: regular;
     font-size: 0.2rem;
-    color: rgba(255, 255, 255, 0.6);
+    color: var(--vt-card-title-color);
     &.isOnly {
       font-family: Arimo;
       font-weight: 700;
       font-style: bold;
       font-size: 0.32rem;
-      color: var(--vt-text-primary);
+      color: var(--vt-card-value-color);
     }
   }
   .battery-card__value {
@@ -64,13 +57,13 @@ const propNumber = computed(() => {
     line-height: 100%;
     letter-spacing: 0%;
     text-transform: capitalize;
-    color: var(--vt-text-primary);
+    color: var(--vt-card-value-color);
     .battery-card__value-unit {
       font-family: Arimo;
       font-weight: 700;
       font-style: bold;
       font-size: 0.16rem;
-      color: rgba(255, 255, 255, 0.5);
+      color: var(--vt-card-unit-color);
     }
   }
 }

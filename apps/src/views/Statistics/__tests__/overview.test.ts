@@ -10,22 +10,53 @@ vi.mock('@/composables/useEnergyStatistics', () => ({ useEnergyStatistics: mock.
 vi.mock('@/api/Statistic/overview', () => ({ batchQueryHistory: vi.fn() }))
 vi.mock('element-plus/es/components/base/style/css', () => ({}))
 vi.mock('element-plus/es/components/date-picker/style/css', () => ({}))
-vi.mock('@/components/charts/StackedBarChart.vue', () => ({ default: { name: 'StackedBarChart', props: ['series'], template: '<div />' } }))
-vi.mock('@/components/charts/lineChart.vue', () => ({ default: { name: 'lineChart', props: ['series'], template: '<div />' } }))
+vi.mock('@/components/charts/StackedBarChart.vue', () => ({
+  default: { name: 'StackedBarChart', props: ['series'], template: '<div />' },
+}))
+vi.mock('@/components/charts/lineChart.vue', () => ({
+  default: { name: 'lineChart', props: ['series'], template: '<div />' },
+}))
 vi.mock('@/components/charts/DoughnutChart.vue', () => ({ default: { template: '<div />' } }))
 
 const metrics = ref<StatisticMetrics>({})
 const loading = ref(false)
-const live = ref({ pvPower: null as number | null, essPower: null as number | null, dgPower: null as number | null })
-const loadMetric = (instanceId: number) => ({ instanceId, terms: [{ pointId: '14', factor: 1 }], counter: true })
-const response = (id: number, start: number, end: number) => ({ success: true, data: { series: [{
-  redis_key: `inst:${id}:M`, point_id: '14', count: 2, data: [
-    { timestamp: '2026-10-29T00:00:00.000Z', value: start },
-    { timestamp: '2026-10-29T01:00:00.000Z', value: end },
-  ],
-}] } })
-const container = defineComponent({ setup: (_, { slots }) => () => h('div', slots.default?.()) })
-const options = { global: { stubs: { ModuleCard: container, LoadingBg: container, EnergyCard: true, ElDatePicker: true } } }
+const live = ref({
+  pvPower: null as number | null,
+  essPower: null as number | null,
+  dgPower: null as number | null,
+})
+const loadMetric = (instanceId: number) => ({
+  instanceId,
+  terms: [{ pointId: '14', factor: 1 }],
+  counter: true,
+})
+const response = (id: number, start: number, end: number) => ({
+  success: true,
+  data: {
+    series: [
+      {
+        redis_key: `inst:${id}:M`,
+        point_id: '14',
+        count: 2,
+        data: [
+          { timestamp: '2026-10-29T00:00:00.000Z', value: start },
+          { timestamp: '2026-10-29T01:00:00.000Z', value: end },
+        ],
+      },
+    ],
+  },
+})
+const container = defineComponent({
+  setup:
+    (_, { slots }) =>
+    () =>
+      h('div', slots.default?.()),
+})
+const options = {
+  global: {
+    stubs: { ModuleCard: container, LoadingBg: container, EnergyCard: true, ElDatePicker: true },
+  },
+}
 
 describe('statistics overview consumption', () => {
   beforeEach(() => {
@@ -40,9 +71,12 @@ describe('statistics overview consumption', () => {
     vi.mocked(batchQueryHistory).mockResolvedValue(response(1, 100, 107) as any)
     const wrapper = mount(Overview, options)
     await flushPromises()
-    expect(batchQueryHistory).toHaveBeenCalledWith(expect.objectContaining({
-      series: [{ redis_key: 'inst:1:M', point_id: '14' }],
-    }), expect.any(AbortSignal))
+    expect(batchQueryHistory).toHaveBeenCalledWith(
+      expect.objectContaining({
+        series: [{ redis_key: 'inst:1:M', point_id: '14' }],
+      }),
+      expect.any(AbortSignal),
+    )
     expect(wrapper.find('.chart__review-header-value').text().replace(/\s+/g, ' ')).toBe('7 kWh')
     const bars = wrapper.findAllComponents({ name: 'StackedBarChart' })
     expect(bars[0].props('series')[0].data).toEqual([null, 7])
@@ -54,7 +88,13 @@ describe('statistics overview consumption', () => {
 
   it('discards a previous meter response after switching devices', async () => {
     let finishOld!: (value: any) => void
-    vi.mocked(batchQueryHistory).mockImplementationOnce(() => new Promise((resolve) => { finishOld = resolve }))
+    vi.mocked(batchQueryHistory)
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishOld = resolve
+          }),
+      )
       .mockResolvedValue(response(2, 50, 52) as any)
     const wrapper = mount(Overview, options)
     metrics.value = { loadEnergy: loadMetric(2) }
@@ -71,7 +111,12 @@ describe('statistics overview consumption', () => {
 
   it('clears preset results and waits for valid dates when Custom is selected', async () => {
     let finish!: (value: any) => void
-    vi.mocked(batchQueryHistory).mockImplementation(() => new Promise((resolve) => { finish = resolve }))
+    vi.mocked(batchQueryHistory).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve
+        }),
+    )
     const wrapper = mount(Overview, options)
     await wrapper.find('[data-value="custom"]').trigger('click')
     finish(response(1, 10, 99))
@@ -106,7 +151,12 @@ describe('statistics overview consumption', () => {
   it('keeps an identical pending query and exposes genuine history failures', async () => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => {})
     let fail!: (reason: Error) => void
-    vi.mocked(batchQueryHistory).mockImplementation(() => new Promise((_, reject) => { fail = reject }))
+    vi.mocked(batchQueryHistory).mockImplementation(
+      () =>
+        new Promise((_, reject) => {
+          fail = reject
+        }),
+    )
     const wrapper = mount(Overview, options)
     try {
       const signal = vi.mocked(batchQueryHistory).mock.calls[0][1]!

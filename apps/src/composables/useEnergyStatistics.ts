@@ -2,7 +2,11 @@ import { computed } from 'vue'
 import { useDeviceTopologyStore } from '@/stores/deviceTopology'
 import { useInstanceMeasurements } from '@/composables/useInstanceMeasurements'
 import useTopologySubscribe from '@/composables/useTopologySubscribe'
-import { resolveStatisticMetric, statisticLiveValue, type StatisticMetrics } from '@/utils/energyStatistics'
+import {
+  resolveStatisticMetric,
+  statisticLiveValue,
+  type StatisticMetrics,
+} from '@/utils/energyStatistics'
 
 /** Shared bindings for the homepage history and statistics overview. */
 export function useEnergyStatistics(
@@ -10,10 +14,12 @@ export function useEnergyStatistics(
   options: { realtime?: boolean } = {},
 ) {
   const topology = useDeviceTopologyStore()
-  const pvId = () => enabled() ? topology.selectedPvGroup?.relatedInstanceIds[0] : undefined
-  const essId = () => enabled() ? topology.selectedBatterySystem?.primaryInstanceIds[0] : undefined
-  const dgId = () => enabled() ? topology.selectedDieselId ?? undefined : undefined
-  const loadId = () => enabled() ? topology.getLogicalDeviceInstanceIds('meterLoad')[0] : undefined
+  const pvId = () => (enabled() ? topology.selectedPvGroup?.relatedInstanceIds[0] : undefined)
+  const essId = () =>
+    enabled() ? topology.selectedBatterySystem?.primaryInstanceIds[0] : undefined
+  const dgId = () => (enabled() ? (topology.selectedDieselId ?? undefined) : undefined)
+  const loadId = () =>
+    enabled() ? topology.getLogicalDeviceInstanceIds('meterLoad')[0] : undefined
   const pv = useInstanceMeasurements(pvId, { realtime: false })
   const ess = useInstanceMeasurements(essId, { realtime: false })
   const dg = useInstanceMeasurements(dgId, { realtime: false })
@@ -27,13 +33,20 @@ export function useEnergyStatistics(
   // The gateway has one subscription per socket. Homepage history must not
   // replace its homepage subscription with device subscriptions.
   useTopologySubscribe(
-    () => options.realtime === false ? [] : [...new Set(
-      [pvId(), essId(), dgId(), loadId()].filter((id): id is number => id !== undefined),
-    )],
+    () =>
+      options.realtime === false
+        ? []
+        : [
+            ...new Set(
+              [pvId(), essId(), dgId(), loadId()].filter((id): id is number => id !== undefined),
+            ),
+          ],
     { source: 'inst', dataTypes: ['M'], interval: 1000 },
     {
       onDataUpdate: applyUpdate,
-      onBatchDataUpdate: (data) => { if ('updates' in data) data.updates.forEach(applyUpdate) },
+      onBatchDataUpdate: (data) => {
+        if ('updates' in data) data.updates.forEach(applyUpdate)
+      },
     },
   )
 
@@ -41,18 +54,41 @@ export function useEnergyStatistics(
     const hybrid = topology.selectedPvGroup?.relatedProductName === 'Hybrid_Inverter'
     const pvMeasurements = pv.measurements.value
     const pvEnergyName = hybrid
-      ? (pvMeasurements.some((p) => p.name === 'PV Energy Total') ? 'PV Energy Total' : 'PV Energy Today')
+      ? pvMeasurements.some((p) => p.name === 'PV Energy Total')
+        ? 'PV Energy Total'
+        : 'PV Energy Today'
       : 'Energy Today'
     return {
-      pvPower: resolveStatisticMetric(pvId(), pvMeasurements, [hybrid ? 'PV Input Power' : 'Total Power'], 'power'),
+      pvPower: resolveStatisticMetric(
+        pvId(),
+        pvMeasurements,
+        [hybrid ? 'PV Input Power' : 'Total Power'],
+        'power',
+      ),
       pvEnergy: resolveStatisticMetric(pvId(), pvMeasurements, [pvEnergyName], 'energy'),
       // Project convention: positive discharges, negative charges.
-      essPower: resolveStatisticMetric(essId(), ess.measurements.value, ['Discharge Power', 'Charge Power'], 'power', [1, -1]),
-      essEnergy: resolveStatisticMetric(essId(), ess.measurements.value, ['Discharge Energy'], 'energy'),
+      essPower: resolveStatisticMetric(
+        essId(),
+        ess.measurements.value,
+        ['Discharge Power', 'Charge Power'],
+        'power',
+        [1, -1],
+      ),
+      essEnergy: resolveStatisticMetric(
+        essId(),
+        ess.measurements.value,
+        ['Discharge Energy'],
+        'energy',
+      ),
       soc: resolveStatisticMetric(essId(), ess.measurements.value, ['SOC'], 'soc'),
       dgPower: resolveStatisticMetric(dgId(), dg.measurements.value, ['Diesel Power'], 'power'),
       dgEnergy: resolveStatisticMetric(dgId(), dg.measurements.value, ['Diesel Energy'], 'energy'),
-      loadEnergy: resolveStatisticMetric(loadId(), load.measurements.value, ['Total Energy'], 'energy'),
+      loadEnergy: resolveStatisticMetric(
+        loadId(),
+        load.measurements.value,
+        ['Total Energy'],
+        'energy',
+      ),
     }
   })
   const live = computed(() => ({

@@ -409,7 +409,7 @@ defineExpose({ open })
   // margin-top: 0.06rem;
 
   .upload-hint__progress {
-    color: #ff6900;
+    color: var(--vt-accent-text);
   }
 }
 
@@ -425,5 +425,4 @@ defineExpose({ open })
   gap: 0.1rem;
   margin-left: auto;
 }
-
 </style>

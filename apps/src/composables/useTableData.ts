@@ -11,7 +11,7 @@
  * - 错误处理
  */
 
-import { ref, reactive, computed, readonly, toRaw, onMounted } from 'vue'
+import { ref, reactive, computed, readonly, toRaw, onMounted, onScopeDispose } from 'vue'
 import { Request, type ApiResponse } from '@/utils/request'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
@@ -37,7 +37,9 @@ export interface QueryParams extends Partial<PaginationParams> {
 }
 
 // 表格操作配置接口
-export interface TableConfig {
+export interface TableConfig<T = any> {
+  listLoader?: (params: Record<string, any>) => Promise<ApiResponse<TableDataResponse<T>>>
+  exportLoader?: (params: Record<string, any>, filename: string) => Promise<void>
   // API端点配置
   listUrl: string // 列表查询接口
   deleteUrl?: string // 删除接口（支持占位符 {id}）
@@ -50,6 +52,8 @@ export interface TableConfig {
 
   // 分页配置
   defaultPageSize?: number // 默认每页大小
+  /** Scope applied to every request, including reload and export. */
+  fixedParams?: () => Record<string, unknown>
 
   // 注意：URL 路径需要包含完整的前缀，如：
   // - 默认服务：/api/v1/users
@@ -68,7 +72,7 @@ export interface TableDataResponse<T = any> {
  * @param config 表格配置
  * @returns 表格管理的响应式数据和方法
  */
-export function useTableData<T = any>(config: TableConfig) {
+export function useTableData<T = any>(config: TableConfig<T>) {
   // 响应式数据
   const loading = ref(false) // 加载状态
   const tableData = ref<T[]>([]) // 表格数据
@@ -88,11 +92,16 @@ export function useTableData<T = any>(config: TableConfig) {
   // 筛选条件
   const filters = reactive<Record<string, any>>({})
   const nowFilters = reactive<Record<string, any>>({})
+  let requestVersion = 0
+  onScopeDispose(() => {
+    requestVersion++
+  })
   /**
    * 获取表格数据
    * @param resetPage 是否重置页码
    */
   const fetchTableData = async (resetPage = false) => {
+    const version = ++requestVersion
     try {
       loading.value = true
       if (resetPage) {
@@ -105,6 +114,7 @@ export function useTableData<T = any>(config: TableConfig) {
         page_size: pagination.pageSize,
         ...queryParams,
         ...filters,
+        ...config.fixedParams?.(),
       }
       console.log('fetchTableData', resetPage, pagination)
       // 过滤空值参数
@@ -116,24 +126,28 @@ export function useTableData<T = any>(config: TableConfig) {
         }
       }
 
-      const response: ApiResponse<TableDataResponse<T>> = await Request.get(
-        config.listUrl,
-        filteredParams,
-      )
+      const response: ApiResponse<TableDataResponse<T>> = config.listLoader
+        ? await config.listLoader(filteredParams)
+        : await Request.get(config.listUrl, filteredParams)
+      if (version !== requestVersion) return
 
       if (response.success) {
         tableData.value = response.data.list || []
         pagination.total = response.data.total || 0
+        Object.keys(nowFilters).forEach((key) => {
+          delete nowFilters[key]
+        })
         Object.assign(nowFilters, filteredParams)
       }
     } catch (error) {
+      if (version !== requestVersion) return
       console.error('获取表格数据失败:', error)
       // ElMessage.error('获取数据失败，请重试')
       tableData.value = []
       pagination.total = 0
       return false
     } finally {
-      loading.value = false
+      if (version === requestVersion) loading.value = false
     }
   }
 
@@ -297,12 +311,11 @@ export function useTableData<T = any>(config: TableConfig) {
         ...queryParams,
         ...nowFilters,
         ...params,
+        ...config.fixedParams?.(),
       }
-      await Request.download(
-        config.exportUrl,
-        exportParams,
-        filename || `export_${Date.now()}.xlsx`,
-      )
+      const exportFilename = filename || `export_${Date.now()}.xlsx`
+      if (config.exportLoader) await config.exportLoader(exportParams, exportFilename)
+      else await Request.download(config.exportUrl, exportParams, exportFilename)
       return true
     } catch (error) {
       // console.error('导出失败:', error)

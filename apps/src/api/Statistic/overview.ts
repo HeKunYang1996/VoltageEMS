@@ -10,7 +10,9 @@ export const batchQueryHistory = async (
   const response = await Request.post<BatchQueryData>(
     // Each history view owns its loading and cancellation scope. The global
     // duplicate-request handler must not cancel another view's history query.
-    '/hisApi/data/batch-query', data, { signal, skipGlobalLoading: true },
+    '/hisApi/data/batch-query',
+    data,
+    { signal, skipGlobalLoading: true },
   )
   // hissrv returns `time`; keep the existing frontend `timestamp` contract.
   if (response.data?.series) {
@@ -20,7 +22,8 @@ export const batchQueryHistory = async (
         const timestamp = point.timestamp ?? (point as typeof point & { time?: string }).time
         const time = timestamp ? Date.parse(timestamp) : NaN
         return Number.isFinite(time)
-          ? [{ timestamp: new Date(time).toISOString(), value: point.value }] : []
+          ? [{ timestamp: new Date(time).toISOString(), value: point.value }]
+          : []
       }),
     }))
   }

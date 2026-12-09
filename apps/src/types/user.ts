@@ -18,6 +18,7 @@ export interface UserInfo {
 
 // 用户管理表格用户信息接口（根据后端结构调整）
 export interface UserManagementInfo {
+  email?: string | null
   id: number
   username: string
   is_active: boolean

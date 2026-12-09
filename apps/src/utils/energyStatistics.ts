@@ -1,4 +1,5 @@
 import type { InstanceMeasurementItem } from '@/types/deviceConfiguration'
+import { isEnumPoint } from '@/utils/pointEnum'
 import type {
   BatchQueryData,
   BatchQueryRequest,
@@ -97,7 +98,8 @@ export function resolveStatisticMetric(
   const terms: StatisticMetric['terms'] = []
   for (const [index, name] of names.entries()) {
     const point = measurements.find((item) => item.name === name)
-    if (!point) return undefined
+    // Enum readings are option keys, never summable quantities.
+    if (!point || isEnumPoint(point)) return undefined
     const factor = unitFactor(point.unit, expected)
     if (factor === undefined) return undefined
     terms.push({ pointId: String(point.measurement_id), factor: factor * (coefficients[index] ?? 1) })

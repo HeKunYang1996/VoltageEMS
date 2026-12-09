@@ -6,6 +6,10 @@ import wsManager from '@/utils/websocket'
 
 const mocks = vi.hoisted(() => ({ websocket: vi.fn(), statistics: vi.fn(), alarms: vi.fn(), history: vi.fn() }))
 vi.mock('@/composables/useWebSocket', () => ({ default: mocks.websocket }))
+vi.mock('@/utils/sampleData', () => ({ isSampleDataEnabled: () => false }))
+vi.mock('@/composables/useHomepageDemo', () => ({ isHomepageDemoMode: () => false }))
+vi.mock('vue-router', () => ({ useRoute: () => ({ query: { data: 'live' } }) }))
+
 vi.mock('@/composables/useEnergyStatistics', () => ({ useEnergyStatistics: mocks.statistics }))
 vi.mock('@/utils/websocket', async () => ({ default: { status: (await import('vue')).ref('connected') } }))
 vi.mock('@/api/alarm', () => ({ getCurrentAlarms: mocks.alarms }))
@@ -13,6 +17,9 @@ vi.mock('@/api/Statistic/overview', () => ({ batchQueryHistory: mocks.history })
 vi.mock('@/components/charts/lineChart.vue', () => ({ default: { template: '<div />' } }))
 vi.mock('@/components/charts/StackedBarChart.vue', () => ({ default: { template: '<div />' } }))
 vi.mock('../HomeBg.vue', () => ({ default: { props: ['data'], template: '<div />' } }))
+vi.mock('../HomeDeviceHealth.vue', () => ({
+  default: { name: 'HomeDeviceHealth', template: '<div class="home-device-health-stub" />' },
+}))
 vi.mock('element-plus/es/components/base/style/css', () => ({}))
 vi.mock('element-plus/es/components/carousel/style/css', () => ({}))
 vi.mock('element-plus/es/components/carousel-item/style/css', () => ({}))
@@ -20,11 +27,19 @@ const container = defineComponent({ setup: (_, { slots }) => () => h('div', slot
 const energyCard = defineComponent({ props: ['title', 'value', 'unit'], setup: (props) =>
   () => h('div', { 'data-title': props.title }, `${props.value} ${props.unit}`) })
 const options = { global: { stubs: {
-  ModuleCard: container, EnergyCard: energyCard, ElCarousel: container, ElCarouselItem: container,
+  ModuleCard: container, EnergyCard: energyCard, RouterLink: true,
 } } }
 const update = (id: number, name: string, values: number | null, unit = 'kWh') => ({ id, name, values, unit, ts: 1_700_000_000_000 })
 
 describe('homepage custom live data', () => {
+  it('renders the topology-driven device health card instead of a static device list', async () => {
+    const wrapper = mount(Home, options)
+    await flushPromises()
+    expect(wrapper.find('.home-device .home-device-health-stub').exists()).toBe(true)
+    expect(wrapper.find('.home-device-list').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   beforeEach(() => {
     vi.clearAllMocks()
     wsManager.status.value = 'connected'
@@ -73,7 +88,7 @@ describe('homepage custom live data', () => {
     wsManager.status.value = 'disconnected'
     await flushPromises()
     expect(wrapper.find('[data-title="DG"]').exists()).toBe(false)
-    expect(wrapper.find('[data-title="Diesel Energy"]').text()).toBe('- kWh')
+    expect(wrapper.find('[data-title="DG Energy"]').text()).toBe('- kWh')
     expect(wrapper.findComponent({ name: 'HomeBg' }).props('data').pv.P.rawValue).toBeNull()
     wrapper.unmount()
   })

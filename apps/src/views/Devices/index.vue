@@ -1,34 +1,10 @@
 <template>
   <div class="voltage-class device-center vt-page-shell">
     <LoadingBg :loading="loading">
-      <div class="device-center__mode-bar" role="tablist" aria-label="Device overview views">
-        <el-radio-group v-model="view" size="small" class="device-center__mode-switch">
-          <el-radio-button value="list">
-            <span class="device-center__mode-option">
-              <el-icon aria-hidden="true"><List /></el-icon>
-              Device list
-            </span>
-          </el-radio-button>
-          <el-radio-button value="topology">
-            <span class="device-center__mode-option">
-              <el-icon aria-hidden="true"><Connection /></el-icon>
-              Topology view
-            </span>
-          </el-radio-button>
-        </el-radio-group>
-      </div>
       <el-alert
         v-if="error"
         :title="error"
         type="error"
-        show-icon
-        :closable="false"
-        class="device-center__alert"
-      />
-      <el-alert
-        v-else-if="warning"
-        :title="warning"
-        type="warning"
         show-icon
         :closable="false"
         class="device-center__alert"
@@ -45,7 +21,7 @@
               <el-input
                 v-model="filterDraft.keyword"
                 clearable
-                placeholder="Search devices or attached PV"
+                placeholder="Search devices"
                 class="device-center__keyword-input"
                 @keyup.enter="applySearch"
               />
@@ -55,6 +31,9 @@
                 v-model="filterDraft.type"
                 fit-input-width
                 clearable
+                multiple
+                collapse-tags
+                collapse-tags-tooltip
                 placeholder="Please select device type"
                 :append-to="toolbarLeftRef"
                 class="device-center__type-select"
@@ -76,14 +55,39 @@
                 :append-to="toolbarLeftRef"
                 class="device-center__connection-select"
               >
-                <el-option label="Online" value="online" />
-                <el-option label="Offline" value="offline" />
+                <el-option label="Connected" value="connected" />
+                <el-option label="Partially connected" value="partial" />
                 <el-option label="Disconnected" value="disconnected" />
               </el-select>
             </el-form-item>
           </el-form>
         </div>
         <div class="device-center__toolbar-right vt-toolbar__right">
+          <div class="device-center__view-toggle" role="tablist" aria-label="Device overview views">
+            <button
+              type="button"
+              role="tab"
+              class="device-center__view-toggle-btn"
+              :class="{ 'is-active': view === 'list' }"
+              :aria-selected="view === 'list'"
+              @click="view = 'list'"
+            >
+              <el-icon aria-hidden="true"><List /></el-icon>
+              <span>Device list</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              class="device-center__view-toggle-btn"
+              :class="{ 'is-active': view === 'topology' }"
+              :aria-selected="view === 'topology'"
+              @click="view = 'topology'"
+            >
+              <el-icon aria-hidden="true"><Connection /></el-icon>
+              <span>Topology view</span>
+            </button>
+          </div>
+          <span class="device-center__toolbar-divider" aria-hidden="true"></span>
           <IconButton
             type="warning"
             :icon="tableRefreshIcon"
@@ -100,144 +104,117 @@
           />
         </div>
       </div>
-      <div class="device-center__workspace" :class="{ 'has-selection': !!selected }">
+      <div class="device-center__workspace">
         <div class="device-center__primary">
           <div v-if="view === 'list'" class="device-center__table vt-table-shell">
             <el-table
+              v-table-overflow
+              height="100%"
               :data="pagedDevices"
               row-key="instance_id"
               table-layout="fixed"
               align="left"
               class="device-center__table-content vt-table-content"
-              :row-class-name="rowClass"
-              @row-click="selectRow"
             >
-                <el-table-column
-                  type="expand"
-                  width="42"
-                  class-name="device-center__expand-column"
-                  :expandable="(row: DeviceOverview) => row.attachments.length > 0"
-                >
-                  <template #default="{ row }">
-                    <div class="device-center__pv-list">
-                      <div
-                        v-for="pv in row.attachments"
-                        :key="pv.instance_id"
-                        class="device-center__pv"
-                      >
-                        <div class="device-center__identity device-center__identity--static">
-                          <DeviceGlyph kind="pv" />
-                          <span>
-                            <strong>{{ pv.instance_name }}</strong>
-                            <small>{{ attachmentTypeLabel(pv) }} · #{{ pv.instance_id }}</small>
-                          </span>
-                        </div>
-                        <div class="device-center__metrics">
-                          <span
-                            v-for="metric in pv.metrics.slice(0, 2)"
-                            :key="metric.id"
-                            :class="{ 'is-muted': metric.quality !== 'fresh' }"
-                            >{{ metric.name }} <strong>{{ metric.value }}</strong> {{ metric.unit
-                            }}<small v-if="metric.quality !== 'fresh'">
-                              · {{ qualityLabel(metric.quality) }}</small
-                            ></span
-                          >
-                          <span v-if="!pv.metrics.length" class="is-muted">No overview points</span>
-                        </div>
-                      </div>
-                    </div>
-                  </template>
-                </el-table-column>
-                <el-table-column
-                  label="Device / type"
-                  min-width="240"
-                  class-name="device-center__col-multiline"
-                  label-class-name="device-center__col-multiline"
-                  ><template #default="{ row }"
-                    ><button
-                      type="button"
-                      class="device-center__identity"
-                      @click.stop="selectedId = row.instance_id"
+              <el-table-column
+                label="Device / type"
+                min-width="193"
+                class-name="device-center__col-multiline"
+                label-class-name="device-center__col-multiline"
+                ><template #default="{ row }"
+                  ><div class="device-center__identity device-center__identity--static">
+                    <DeviceGlyph :kind="row.kind" :product-name="row.product_name" /><span
+                      ><strong>{{ row.instance_name }}</strong
+                      ><small>{{ row.typeLabel }} · #{{ row.instance_id }}</small></span
                     >
-                      <DeviceGlyph :kind="row.kind" /><span
-                        ><strong>{{ row.instance_name }}</strong
-                        ><small>{{ row.typeLabel }} · #{{ row.instance_id }}</small></span
-                      >
-                    </button></template
-                  ></el-table-column
-                >
-                <el-table-column label="Connection" min-width="130"
-                  ><template #default="{ row }"
-                    ><span
-                      class="device-center__connection"
-                      :class="`device-center__connection--${row.connectionState.status}`"
-                      ><i />{{ row.connectionState.text }}</span
-                    ></template
-                  ></el-table-column
-                >
-                <el-table-column
-                  label="Key data"
-                  min-width="255"
-                  class-name="device-center__col-multiline"
-                  label-class-name="device-center__col-multiline"
-                  ><template #default="{ row }"
-                    ><div class="device-center__metrics">
-                      <span
-                        v-for="metric in row.metrics.slice(0, 2)"
-                        :key="metric.id"
-                        :class="{ 'is-muted': metric.quality !== 'fresh' }"
-                        >{{ metric.name }} <strong>{{ metric.value }}</strong>
-                        {{ metric.unit }}</span
-                      ><span v-if="!row.metrics.length" class="is-muted">No overview points</span>
-                    </div></template
-                  ></el-table-column
-                >
-                <el-table-column label="Last updated" min-width="140"
-                  ><template #default="{ row }"
-                    ><el-tooltip
-                      :content="
-                        row.updatedAt
-                          ? new Date(row.updatedAt).toLocaleString()
-                          : 'Source timestamp unavailable'
-                      "
-                      placement="top"
-                      ><span class="device-center__time">{{
-                        relativeTime(row.updatedAt)
-                      }}</span></el-tooltip
-                    ></template
-                  ></el-table-column
-                >
-                <el-table-column label="Operation" min-width="120" fixed="right">
-                  <template #default="{ row }">
-                    <div class="device-center__operation">
-                      <div
-                        class="device-center__operation-item"
-                        role="button"
-                        tabindex="0"
-                        :aria-label="`View ${row.instance_name} summary`"
-                        @click.stop="selectedId = row.instance_id"
-                        @keyup.enter.stop="selectedId = row.instance_id"
-                      >
-                        <img :src="tableSearchIcon" alt="" />
-                        <span class="device-center__operation-text">Detail</span>
+                  </div></template
+                ></el-table-column
+              >
+              <el-table-column label="Connection" min-width="105"
+                ><template #default="{ row }"
+                  ><span
+                    class="device-center__connection"
+                    :class="`device-center__connection--${row.connectionState.status}`"
+                    ><i aria-hidden="true" />{{ row.connectionState.text }}</span
+                  ></template
+                ></el-table-column
+              >
+              <el-table-column
+                label="Key data"
+                min-width="291"
+                class-name="device-center__col-multiline"
+                label-class-name="device-center__col-multiline"
+                ><template #default="{ row }"
+                  ><div class="device-center__metrics">
+                    <div
+                      v-for="metric in row.metrics.slice(0, 3)"
+                      :key="metric.id"
+                      class="device-center__metric"
+                      :class="{ 'is-muted': !metric.available }"
+                    >
+                      <span class="device-center__metric-label">{{ metric.name }}</span>
+                      <div class="device-center__metric-reading">
+                        <strong>{{ metric.value }}</strong
+                        ><small v-if="metric.unit">{{ metric.unit }}</small>
                       </div>
                     </div>
-                  </template>
-                </el-table-column>
-                <template #empty
-                  ><el-empty
-                    :description="
-                      error
-                        ? 'Devices could not be loaded'
-                        : devices.length
-                          ? 'No matching devices'
-                          : loading
-                            ? 'Loading devices…'
-                            : 'No devices in the saved station topology'
-                    "
-                /></template>
+                    <span v-if="!row.metrics.length" class="is-muted">No overview points</span>
+                  </div></template
+                ></el-table-column
+              >
+              <el-table-column label="Last updated" min-width="154">
+                <template #default="{ row }">
+                  <span v-if="!row.updatedAt" class="device-center__time is-missing">No data</span>
+                  <span
+                    v-else
+                    class="device-center__time"
+                    :class="{ 'is-stale': row.quality === 'stale' }"
+                    :title="new Date(row.updatedAt).toLocaleString()"
+                    >{{ formatSampleClock(row.updatedAt, now)
+                    }}<em v-if="row.quality === 'stale'">Outdated</em></span
+                  >
+                </template>
+              </el-table-column>
+              <el-table-column
+                label="Operation"
+                min-width="97"
+                fixed="right"
+                class-name="device-center__col-operation"
+                label-class-name="device-center__col-operation"
+              >
+                <template #default="{ row }">
+                  <div class="device-center__operation">
+                    <div
+                      class="device-center__operation-item"
+                      role="button"
+                      tabindex="0"
+                      :aria-label="`View ${row.instance_name} summary`"
+                      @click.stop="openDeviceDetail(row.instance_id)"
+                      @keyup.enter.stop="openDeviceDetail(row.instance_id)"
+                    >
+                      <img :src="tableSearchIcon" alt="" />
+                      <span class="device-center__operation-text">Detail</span>
+                    </div>
+                  </div>
+                </template>
+              </el-table-column>
+              <template #empty
+                ><el-empty
+                  :description="
+                    error
+                      ? 'Devices could not be loaded'
+                      : devices.length
+                        ? 'No matching devices'
+                        : loading
+                          ? 'Loading devices…'
+                          : 'No devices in the saved station topology'
+                  "
+              /></template>
             </el-table>
-            <div id="device-center-pagination-anchor" class="device-center__pagination vt-pagination">
+            <div
+              id="device-center-pagination-anchor"
+              class="device-center__pagination vt-pagination"
+            >
               <el-pagination
                 v-model:current-page="page"
                 v-model:page-size="pageSize"
@@ -252,20 +229,12 @@
           <DeviceTopology
             v-else
             class="device-center__topology"
-            :devices="devices"
-            :relations="overview.relations"
-            :selected-id="selectedId"
-            :matching-ids="filtered.map((d) => d.instance_id)"
-            @select="selectedId = $event"
+            :devices="overview.topologyDevices"
+            :relations="overview.topologyRelations"
+            :matching-ids="topologyMatchingIds"
+            @detail="openDeviceDetail"
           />
         </div>
-        <DeviceSummary
-          v-if="selected"
-          :device="selected"
-          :devices="devices"
-          @close="selectedId = null"
-          @select="selectedId = $event"
-        />
       </div>
     </LoadingBg>
   </div>
@@ -273,63 +242,61 @@
 
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { List, Connection } from '@element-plus/icons-vue'
-import type { TableColumnCtx } from 'element-plus'
 import tableRefreshIcon from '@/assets/icons/table-refresh.svg'
 import tableSearchIcon from '@/assets/icons/table-search.svg'
 import { useDeviceCenter } from '@/composables/useDeviceCenter'
-import {
-  DEVICE_TYPES,
-  deviceKind,
-  isPvGroup,
-  matchesDevice,
-  qualityLabel,
-} from '@/utils/deviceCenter'
-import type { DeviceInstance, DeviceOverview } from '@/types/deviceCenter'
+import { formatSampleClock, matchesDevice } from '@/utils/deviceCenter'
+import type { DeviceOverview } from '@/types/deviceCenter'
 import LoadingBg from '@/components/common/LoadingBg.vue'
 import IconButton from '@/components/common/IconButton.vue'
 import DeviceGlyph from './components/DeviceGlyph.vue'
-import DeviceSummary from './components/DeviceSummary.vue'
 import DeviceTopology from './components/DeviceTopology.vue'
 
 const route = useRoute()
+const router = useRouter()
 const toolbarLeftRef = ref<HTMLElement | null>(null)
-const { overview, loading, error, warning, now, refresh } = useDeviceCenter()
+const { overview, loading, error, refresh, now } = useDeviceCenter()
 const devices = computed(() => overview.value.devices)
 const view = ref<'list' | 'topology'>(route.query.view === 'topology' ? 'topology' : 'list')
+type ConnectionFilter = 'connected' | 'disconnected' | 'partial'
+const initialConnection = (['connected', 'disconnected', 'partial'] as const).find(
+  (status) => status === route.query.connection,
+) as ConnectionFilter | undefined
+/** `?type=battery` or `?type=battery,pcs` (device kinds). */
+const initialType =
+  typeof route.query.type === 'string' ? route.query.type.split(',').filter(Boolean) : []
 const search = ref('')
-const type = ref<string | null>(null)
-const connection = ref<'online' | 'offline' | 'disconnected' | null>(null)
+const type = ref<string[]>(initialType)
+const connection = ref<ConnectionFilter | null>(initialConnection ?? null)
 const filterDraft = reactive<{
   keyword: string
-  type: string | null
-  connection: 'online' | 'offline' | 'disconnected' | null
+  type: string[]
+  connection: ConnectionFilter | null
 }>({
   keyword: '',
-  type: null,
-  connection: null,
+  type: [...initialType],
+  connection: initialConnection ?? null,
 })
 function applySearch() {
   search.value = filterDraft.keyword.trim()
-  type.value = filterDraft.type
+  type.value = [...filterDraft.type]
   connection.value = filterDraft.connection
   page.value = 1
 }
 function reloadFilters() {
   filterDraft.keyword = ''
-  filterDraft.type = null
+  filterDraft.type = []
   filterDraft.connection = null
   search.value = ''
-  type.value = null
+  type.value = []
   connection.value = null
   page.value = 1
   void refresh()
 }
 const page = ref(1)
 const pageSize = ref(20)
-const selectedId = ref<number | null>(null)
-const selected = computed(() => devices.value.find((d) => d.instance_id === selectedId.value))
 const types = computed(() =>
   [...new Set(devices.value.map((d) => d.kind))].map((kind) => ({
     kind,
@@ -341,10 +308,11 @@ const filtered = computed(() =>
   devices.value.filter(
     (d) =>
       matchesDevice(d, search.value) &&
-      (type.value === null || d.kind === type.value) &&
+      (!type.value.length || type.value.includes(d.kind)) &&
       (connection.value === null || d.connectionState.status === connection.value),
   ),
 )
+const topologyMatchingIds = computed(() => filtered.value.map((device) => device.instance_id))
 const pagedDevices = computed(() =>
   filtered.value.slice((page.value - 1) * pageSize.value, page.value * pageSize.value),
 )
@@ -357,29 +325,8 @@ watch(
     page.value = Math.min(page.value, Math.max(1, Math.ceil(count / pageSize.value)))
   },
 )
-function attachmentTypeLabel(attachment: DeviceInstance) {
-  if (isPvGroup(attachment.product_name)) return 'PV group'
-  const kind = deviceKind(attachment.product_name)
-  return kind === 'other' ? attachment.product_name : DEVICE_TYPES[kind]
-}
-function rowClass({ row }: { row: DeviceOverview }) {
-  return [
-    row.instance_id === selectedId.value ? 'device-center__selected-row' : '',
-    !row.attachments.length ? 'device-center__no-pv' : '',
-  ].join(' ')
-}
-function selectRow(row: DeviceOverview, column: TableColumnCtx<DeviceOverview>) {
-  if (column.type !== 'expand') selectedId.value = row.instance_id
-}
-function relativeTime(timestamp: number | null) {
-  if (!timestamp) return 'Unavailable'
-  const seconds = Math.round((now.value - timestamp) / 1000)
-  if (seconds < -5) return 'Clock mismatch'
-  if (seconds < 5) return 'Just now'
-  if (seconds < 60) return `${seconds}s ago`
-  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`
-  if (seconds < 86400) return `${Math.floor(seconds / 3600)}h ago`
-  return new Date(timestamp).toLocaleDateString()
+function openDeviceDetail(instanceId: number) {
+  void router.push({ name: 'deviceDetail', params: { instanceId }, query: { view: view.value } })
 }
 </script>
 
@@ -389,23 +336,60 @@ function relativeTime(timestamp: number | null) {
   min-height: 0;
   color: var(--vt-text-primary);
 
-  &__mode-bar {
-    flex-shrink: 0;
-    padding-bottom: var(--vt-space-4);
-    border-bottom: 0.01rem solid var(--vt-border-color-soft);
+  &__toolbar-divider {
+    width: 0.01rem;
+    height: 0.2rem;
+    margin: 0 0.04rem;
+    background: var(--vt-border-color-soft);
   }
 
-  &__mode-option {
+  &__view-toggle {
     display: inline-flex;
     align-items: center;
-    gap: 0.06rem;
+    gap: 0.02rem;
+    padding: 0.03rem;
+    border-radius: var(--vt-radius-md);
+    background: var(--vt-bg-muted);
+    border: 0.01rem solid var(--vt-border-color-soft);
   }
 
-  &__mode-switch {
-    :deep(.el-radio-button__inner) {
-      display: inline-flex;
-      align-items: center;
-      min-width: 1.2rem;
+  &__view-toggle-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.06rem;
+    height: 0.28rem;
+    padding: 0 0.12rem;
+    border: 0;
+    border-radius: calc(var(--vt-radius-md) - 0.02rem);
+    background: transparent;
+    color: var(--vt-text-secondary);
+    font-size: var(--vt-font-size-xs);
+    font-family: var(--vt-font-family-base);
+    white-space: nowrap;
+    cursor: pointer;
+    transition:
+      background 0.15s ease,
+      color 0.15s ease,
+      box-shadow 0.15s ease;
+
+    .el-icon {
+      font-size: 0.16rem;
+    }
+
+    span {
+      font-weight: 500;
+    }
+
+    &:hover:not(.is-active) {
+      color: var(--vt-text-primary);
+      background: color-mix(in srgb, var(--vt-bg-page) 55%, transparent);
+    }
+
+    &.is-active {
+      color: var(--vt-color-primary);
+      background: var(--vt-bg-page);
+      box-shadow: 0 0.01rem 0.04rem color-mix(in srgb, var(--vt-color-primary) 25%, transparent);
     }
   }
 
@@ -416,7 +400,10 @@ function relativeTime(timestamp: number | null) {
 
   &__toolbar {
     flex-shrink: 0;
-    padding-bottom: var(--vt-space-3);
+  }
+
+  &__toolbar-right {
+    align-items: center;
   }
 
   &__toolbar-left {
@@ -430,7 +417,7 @@ function relativeTime(timestamp: number | null) {
   }
 
   &__type-select {
-    width: 2.1rem;
+    width: 2.4rem;
   }
 
   &__connection-select {
@@ -444,13 +431,9 @@ function relativeTime(timestamp: number | null) {
   &__workspace {
     flex: 1;
     min-height: 0;
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: var(--vt-space-4);
-
-    &.has-selection {
-      grid-template-columns: minmax(0, 1fr) 3.3rem;
-    }
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
   }
 
   &__primary {
@@ -478,13 +461,34 @@ function relativeTime(timestamp: number | null) {
     flex: 1;
     min-height: 0;
     width: 100%;
-    overflow-y: auto;
-    :deep(.el-table__row) {
-      cursor: pointer;
+
+    --el-table-bg-color: transparent;
+    --vt-table-row-hover-bg: #162b4b;
+    --el-table-border-color: rgba(148, 166, 197, 0.14);
+
+    :deep(.el-table__header th.el-table__cell) {
+      color: var(--vt-text-secondary);
     }
-    :deep(.device-center__selected-row) {
-      background: color-mix(in srgb, var(--vt-color-primary) 10%, transparent);
+
+    :deep(.el-table__header th.device-center__col-operation),
+    :deep(.el-table__body td.device-center__col-operation) {
+      background-color: var(--vt-table-fixed-bg);
+      border-inline-start: 1px solid var(--el-table-border-color);
     }
+
+    :deep(.el-table__body td.el-table__cell) {
+      border-bottom-color: var(--el-table-border-color);
+    }
+
+    :deep(.el-table__body .el-table__row:hover td.device-center__col-operation),
+    :deep(.el-table__body .el-table__row.hover-row td.device-center__col-operation) {
+      background-color: #1e3558;
+    }
+
+    :deep(.el-table__inner-wrapper::before) {
+      background-color: var(--el-table-border-color);
+    }
+
     :deep(.device-center__no-pv .el-table__expand-icon) {
       visibility: hidden;
     }
@@ -529,11 +533,19 @@ function relativeTime(timestamp: number | null) {
     &--static {
       cursor: default;
       flex-shrink: 0;
-      min-width: 2rem;
+      min-width: 0;
       max-width: 2.4rem;
+    }
+    :deep(.device-glyph) {
+      width: 0.46rem;
+      height: 0.46rem;
+    }
+    :deep(.device-glyph .el-icon) {
+      font-size: 0.28rem;
     }
     strong {
       display: block;
+      font-size: 0.16rem;
       font-weight: 600;
       overflow-wrap: anywhere;
     }
@@ -541,21 +553,51 @@ function relativeTime(timestamp: number | null) {
       display: block;
       margin-top: 0.03rem;
       color: var(--vt-text-secondary);
-      font-size: var(--vt-font-size-xs);
+      font-size: 0.13rem;
     }
   }
   &__metrics {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.12rem;
+    width: 100%;
+    padding: 0.08rem 0;
+  }
+  &__metric {
+    min-width: 0;
+    padding-left: 0.1rem;
+    border-left: 0.02rem solid color-mix(in srgb, var(--vt-color-chart-pv) 30%, transparent);
+  }
+  &__metric-label {
+    display: block;
+    color: var(--vt-text-secondary);
+    font-size: var(--vt-font-size-xs);
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+  }
+  &__metric-reading {
     display: flex;
-    flex-direction: column;
+    align-items: baseline;
+    flex-wrap: wrap;
     gap: 0.04rem;
-    span {
+    margin-top: 0.05rem;
+    strong {
+      font-size: 0.18rem;
+      font-weight: 600;
+      line-height: 1.25;
+      font-variant-numeric: tabular-nums;
+      overflow-wrap: anywhere;
+    }
+    small {
+      color: var(--vt-text-secondary);
       font-size: var(--vt-font-size-xs);
     }
-    strong {
-      margin-left: 0.06rem;
-      font-weight: 600;
-      font-variant-numeric: tabular-nums;
-    }
+  }
+  &__metric-quality {
+    display: block;
+    margin-top: 0.03rem;
+    color: var(--vt-text-secondary);
+    font-size: 0.1rem;
   }
   .is-muted {
     color: var(--vt-text-secondary);
@@ -564,47 +606,77 @@ function relativeTime(timestamp: number | null) {
     display: inline-flex;
     align-items: center;
     gap: 0.06rem;
+    padding: 0.03rem 0.08rem;
+    border-radius: 999px;
+    border: 0.01rem solid color-mix(in srgb, currentColor 35%, transparent);
+    background: color-mix(in srgb, currentColor 12%, transparent);
     font-size: var(--vt-font-size-xs);
+    line-height: 1.3;
     color: var(--vt-text-secondary);
     i {
-      width: 0.06rem;
-      height: 0.06rem;
+      width: 0.07rem;
+      height: 0.07rem;
       background: currentColor;
       border-radius: 50%;
     }
-    &--online {
+    &--connected {
       color: var(--vt-color-success);
     }
-    &--offline {
-      color: var(--vt-text-secondary);
+    &--partial {
+      color: var(--vt-color-warning);
     }
     &--disconnected {
-      color: var(--vt-color-warning);
+      color: var(--vt-color-danger);
     }
   }
   &__time {
-    font-size: var(--vt-font-size-xs);
-    color: var(--vt-text-secondary);
+    display: inline-flex;
+    align-items: center;
+    gap: 0.08rem;
+    color: var(--vt-text-primary);
+    font-size: var(--vt-font-size-sm);
+    font-variant-numeric: tabular-nums;
+    em {
+      padding: 0.01rem 0.06rem;
+      border-radius: var(--vt-radius-sm);
+      background: color-mix(in srgb, var(--vt-color-warning) 16%, transparent);
+      color: var(--vt-color-warning);
+      font-size: var(--vt-font-size-xs);
+      font-style: normal;
+    }
+    &.is-stale {
+      color: var(--vt-color-warning);
+    }
+    &.is-missing {
+      color: var(--vt-text-secondary);
+    }
   }
   &__pv-list {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.08rem 0.24rem;
     padding: 0.04rem 0.24rem 0.04rem 0.65rem;
   }
   &__pv {
+    min-width: 0;
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 0.16rem;
     padding: 0.12rem 0 0.12rem 0.16rem;
     border-left: 0.02rem solid var(--vt-border-color-strong);
+    .device-center__identity {
+      min-width: 0;
+      max-width: 100%;
+    }
     .device-center__metrics {
       flex: 1;
+      flex-basis: 2.8rem;
       min-width: 0;
     }
   }
   &__pagination {
-    position: relative;
-    display: flex;
-    justify-content: flex-end;
-    padding: 0.2rem 0;
+    /* position / display / justify-content / padding 由 .vt-pagination 提供 */
     border-top: 0.01rem solid var(--vt-border-color-soft);
   }
 }
@@ -613,17 +685,13 @@ function relativeTime(timestamp: number | null) {
     overflow-y: auto;
     &__workspace {
       min-height: 4.5rem;
-      &.has-selection {
-        grid-template-columns: minmax(0, 1fr) 3rem;
-      }
     }
   }
 }
 @media (max-width: 760px) {
   .device-center {
-    &__workspace.has-selection {
+    &__pv-list {
       grid-template-columns: minmax(0, 1fr);
-      overflow-y: auto;
     }
     &__toolbar-left {
       width: 100%;

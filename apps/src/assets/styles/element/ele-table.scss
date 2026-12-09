@@ -4,6 +4,28 @@
 // Element Plus: Table (el-table)
 // ============================================
 
+// The table body owns scrolling. Suppress bars when the table layout fits on that axis.
+.el-table.el-table {
+  overflow: hidden;
+
+  &:not(.el-table--scrollable-x) > .el-table__inner-wrapper > .el-table__body-wrapper
+    > .el-scrollbar > .el-scrollbar__bar.is-horizontal,
+  &:not(.el-table--scrollable-y) > .el-table__inner-wrapper > .el-table__body-wrapper
+    > .el-scrollbar > .el-scrollbar__bar.is-vertical,
+  &[data-table-overflow-y='false'] > .el-table__inner-wrapper > .el-table__body-wrapper
+    > .el-scrollbar > .el-scrollbar__bar.is-vertical {
+    display: none;
+  }
+
+  > .el-table__inner-wrapper > .el-table__body-wrapper > .el-scrollbar > .el-scrollbar__wrap {
+    scrollbar-width: none;
+
+    &::-webkit-scrollbar {
+      display: none;
+    }
+  }
+}
+
 .el-table.el-table {
   --el-table-bg-color: transparent;
   --el-table-tr-bg-color: transparent;
@@ -13,7 +35,7 @@
   --el-table-row-hover-bg-color: var(--vt-table-row-hover-bg);
   --el-table-current-row-bg-color: var(--vt-table-row-hover-bg);
   --el-table-border-color: var(--vt-border-color-soft);
-  --el-table-fixed-box-shadow: 0.03rem 0 0.06rem rgba(0, 0, 0, 0.06);
+  --el-table-fixed-box-shadow: 3px 0 6px var(--vt-shadow-color-soft);
   // EP default is --el-index-normal (1). Do NOT use toast/popper z-index here —
   // fixed columns inherit this and would cover dialogs/overlays.
   --el-table-index: var(--el-index-normal);
@@ -23,7 +45,7 @@
   // ---------- Inner wrapper ----------
   .el-table__inner-wrapper {
     &::before {
-      height: 0.01rem;
+      height: 1px;
       background-color: var(--vt-bg-hover);
     }
 
@@ -42,7 +64,7 @@
   .el-table__body-header {
     th {
       @include table-row.vt-table-cell-shell;
-      color: rgba(255, 255, 255, 0.6);
+      color: var(--vt-text-regular);
       font-weight: 400;
 
       &:first-child {
@@ -53,8 +75,9 @@
         border-right: none;
       }
 
+      &.el-table-fixed-column--left,
       &.el-table-fixed-column--right {
-        background-color: var(--vt-table-fixed-bg);
+        background-color: var(--vt-bg-page);
       }
 
       .cell {
@@ -66,13 +89,13 @@
   // ---------- Body ----------
   .el-table__body-wrapper {
     .el-scrollbar__bar.is-horizontal {
-      left: 0.02rem;
-      height: 0.06rem;
+      left: 2px;
+      height: 6px;
     }
 
     .el-scrollbar__bar.is-vertical {
-      top: 0.02rem;
-      width: 0.06rem;
+      top: 2px;
+      width: 6px;
     }
 
     td {
@@ -90,11 +113,12 @@
 
       &.el-table__cell {
         background: transparent;
-        border-bottom: 0.01rem solid var(--vt-bg-hover);
+        border-bottom: 1px solid var(--vt-bg-hover);
       }
 
+      &.el-table-fixed-column--left,
       &.el-table-fixed-column--right {
-        background-color: var(--vt-table-fixed-bg);
+        background-color: var(--vt-bg-page);
       }
 
       .cell {
@@ -113,6 +137,7 @@
     &:hover {
       background: var(--vt-table-row-hover-bg);
 
+      .el-table-fixed-column--left,
       .el-table-fixed-column--right {
         background: var(--vt-table-row-hover-bg);
       }
@@ -123,10 +148,10 @@
   .el-table__expand-icon {
     height: var(--vt-table-cell-inner-height);
     color: var(--vt-text-primary);
-    font-size: 0.14rem;
+    font-size: 14px;
 
     > .el-icon {
-      font-size: 0.14rem;
+      font-size: 14px;
     }
   }
 
@@ -153,7 +178,7 @@
 
     .el-table__empty-text {
       color: var(--vt-text-empty);
-      font-size: 0.14rem;
+      font-size: 14px;
     }
   }
 
@@ -194,14 +219,14 @@
   .table-actions {
     display: flex;
     align-items: center;
-    gap: 0.08rem;
+    gap: 8px;
 
     .el-button {
       font-weight: 500;
 
       &.is-small {
-        padding: 0.06rem 0.12rem;
-        font-size: 0.12rem;
+        padding: 6px 12px;
+        font-size: 12px;
       }
 
       &.is-text {
@@ -221,30 +246,38 @@
     align-items: center;
     color: var(--vt-text-primary);
     cursor: pointer;
-    transition: color var(--vt-transition-fast);
+    transition: none;
 
     img {
-      width: 0.14rem;
-      height: 0.14rem;
-      margin-right: 0.04rem;
+      width: 14px;
+      height: 14px;
+      margin-right: 4px;
       object-fit: contain;
-      transition: filter var(--vt-transition-fast);
+      transition: none;
     }
 
     [class*='__operation-text'],
     > span {
       color: inherit;
-      font-size: 0.14rem;
-      transition: color var(--vt-transition-fast);
+      font-size: 14px;
+      transition: none;
     }
 
     &:hover {
       color: var(--vt-color-primary);
 
       img {
-        filter: invert(49%) sepia(79%) saturate(2476%) hue-rotate(359deg) brightness(103%)
-          contrast(104%);
+        filter: var(--vt-table-operation-icon-hover-filter);
       }
     }
   }
+}
+
+// Keep the ellipsis on .cell. A nested block makes EP measure its box rather
+// than just the text and can falsely trigger overflow tooltips (notably Safari).
+.el-table.el-table .cell.el-tooltip > :is(.table-ellipsis__text, .vt-ellipsis) {
+  display: inline;
+  max-width: none;
+  overflow: visible;
+  text-overflow: clip;
 }

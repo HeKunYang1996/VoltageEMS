@@ -9,12 +9,11 @@
 .el-form.el-form {
   --el-form-label-font-size: var(--vt-font-size-base);
 
-
   // ---- Form item ----
   .el-form-item {
     display: flex;
     align-items: flex-start;
-    margin-bottom: 0.2rem;
+    margin-bottom: 20px;
     // ==============================
     // el-form-item elements
     // ==============================
@@ -75,11 +74,6 @@
         color: var(--vt-text-primary);
       }
 
-      .el-input__wrapper,
-      .el-textarea__inner {
-        border-color: var(--vt-color-danger);
-        box-shadow: none;
-      }
     }
 
     .el-form-item.is-success,
@@ -94,11 +88,11 @@
       position: absolute;
       top: 50%;
       right: var(--vt-space-2);
-      width: 0.16rem;
-      height: 0.16rem;
+      width: 16px;
+      height: 16px;
       transform: translateY(-50%);
-      border-top: 0.02rem solid var(--vt-color-primary);
-      border-right: 0.02rem solid transparent;
+      border-top: 2px solid var(--vt-color-primary);
+      border-right: 2px solid transparent;
       border-radius: 50%;
       animation: form-loading 1s linear infinite;
     }
@@ -115,7 +109,7 @@
       padding-top: var(--vt-space-5);
 
       .el-button {
-        min-width: 0.8rem;
+        min-width: 80px;
       }
 
       &--left {
@@ -150,8 +144,8 @@
 
   &--inline .el-form-item {
     display: inline-flex;
-    margin-right: 0.4rem;
-    margin-bottom: 0.2rem;
+    margin-right: 40px;
+    margin-bottom: 20px;
 
     .el-form-item__label {
       margin-bottom: 0;
@@ -166,8 +160,8 @@
     .el-form-item__label {
       height: auto;
       margin-right: 0;
-      margin-bottom: 0.09rem;
-      line-height: 0.22rem;
+      margin-bottom: 9px;
+      line-height: 22px;
     }
 
     .el-form-item__content {

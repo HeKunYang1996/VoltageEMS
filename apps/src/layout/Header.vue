@@ -11,10 +11,20 @@
     </div>
 
     <div class="header__right">
-      <div class="header__right-weather">
-        <img :src="sunIcon" alt="sunny weather" class="header__right-weatherIcon" />
-        <div class="header__right-weatherStatus">Wind</div>
-        <div class="header__right-weatherValue">67 ℉ / 79 ℉</div>
+      <div
+        class="header__right-weather"
+        :title="weatherDisplay.summary"
+        aria-live="polite"
+      >
+        <span
+          v-if="weatherDisplay.iconSrc"
+          class="header__right-weatherIcon"
+          :style="{ maskImage: `url(${JSON.stringify(weatherDisplay.iconSrc)})` }"
+          aria-hidden="true"
+        />
+        <div class="header__right-weatherStatus">{{ weatherDisplay.statusLabel }}</div>
+        <span v-if="weatherDisplay.isStale" class="header__right-weatherCached">Cached</span>
+        <div class="header__right-weatherValue">{{ weatherDisplay.valueLabel }}</div>
       </div>
 
       <div class="header__right-avatar">
@@ -63,13 +73,15 @@ import { useRouter } from 'vue-router'
 import arrowDownIcon from '@/assets/icons/arrowDownIcon.svg'
 import logoutIcon from '@/assets/icons/user-logout.svg'
 import noticeIcon from '@/assets/icons/notice.svg'
-import sunIcon from '@/assets/icons/sunny.svg'
 import { useGlobalStore } from '@/stores/global'
 import { useUserStore } from '@/stores/user'
+import { useNwsWeather } from '@/composables/useNwsWeather'
 
 const router = useRouter()
 const userStore = useUserStore()
 const globalStore = useGlobalStore()
+
+const { display: weatherDisplay } = useNwsWeather()
 
 const toggleNotifications = () => {
   router.push({ name: 'alarmCurrentRecords' })
@@ -100,8 +112,8 @@ const getAvatarName = (name: string) => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  height: 0.85rem;
-  padding: 0.2rem;
+  height: var(--vt-chrome-header-height);
+  padding: var(--vt-chrome-padding);
   background: var(--vt-bg-glass-strong);
   border-bottom: 0.01rem solid var(--vt-border-color);
 
@@ -180,17 +192,35 @@ const getAvatarName = (name: string) => {
       .header__right-weatherIcon {
         width: 0.4rem;
         height: 0.36rem;
-        object-fit: contain;
+        flex: none;
+        background-color: var(--vt-text-primary);
+        mask-position: center;
+        mask-repeat: no-repeat;
+        mask-size: contain;
       }
 
       .header__right-weatherStatus {
+        min-width: 0;
+        max-width: 12em;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
         font-style: normal;
         font-weight: 500;
+        color: var(--vt-text-primary);
+      }
+
+      .header__right-weatherCached {
+        font-size: 0.85em;
+        color: var(--vt-text-primary);
+        opacity: 0.72;
       }
 
       .header__right-weatherValue {
+        white-space: nowrap;
         font-style: normal;
         font-weight: 700;
+        color: var(--vt-text-primary);
       }
     }
 
@@ -242,7 +272,7 @@ const getAvatarName = (name: string) => {
   justify-content: center;
   width: 0.4rem;
   height: 0.4rem;
-  background-color: rgba(29, 134, 255, 0.2);
+  background-color: var(--vt-chrome-avatar-bg);
   border-radius: 50%;
 
   .header__user-avatar-initials {

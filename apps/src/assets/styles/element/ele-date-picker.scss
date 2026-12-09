@@ -17,7 +17,7 @@
   }
 
   &.el-range-editor.el-input__wrapper {
-    width: 4rem;
+    width: 400px;
 
     &.is-active,
     &:hover {
@@ -29,17 +29,17 @@
       // display: flex;
       // align-items: center;
       // justify-content: center;
-      // width: 0.16rem;
-      // height: 0.16rem;
-      // margin: 0 0.04rem;
+      // width: 16px;
+      // height: 16px;
+      // margin: 0 4px;
       // color: var(--vt-text-primary);
-      font-size: 0.16rem;
+      font-size: 16px;
     }
 
     .el-range-separator {
-      padding: 0 0.05rem;
+      padding: 0 5px;
       color: var(--vt-text-primary);
-      font-size: 0.14rem;
+      font-size: 14px;
     }
   }
 }
@@ -61,35 +61,114 @@
   border-radius: 0;
   background-color: var(--vt-picker-popper-bg);
 
+  // Time panel floats above the calendar grid, so it needs its own opaque fill.
+  // Element Plus paints it with --el-bg-color-overlay, which maps to
+  // --vt-bg-overlay = rgba(0,0,0,0); without this the calendar numbers show
+  // through the hour/minute/second columns.
+  //
+  // Selector is `.el-time-panel` as a direct popper descendant, not scoped under
+  // `.el-picker-panel`: Element Plus also hardcodes `background: #ffffff` on
+  // `.el-date-range-picker__time-picker-wrap .el-picker-panel`, and the panel
+  // may render either under or beside it depending on picker type.
+  .el-time-panel {
+    background-color: var(--vt-dialog-fixed-bg);
+    border: 1px solid var(--vt-border-color);
+    border-radius: var(--vt-radius-none);
+    box-shadow: var(--vt-popper-shadow);
+    margin: 0;
+
+    .el-time-panel__content {
+      &::before {
+        border-top-color: var(--vt-border-color-soft);
+        border-bottom-color: var(--vt-border-color-soft);
+      }
+    }
+
+    .el-time-spinner__item {
+      height: var(--vt-control-height);
+      color: var(--vt-text-regular);
+      font-size: var(--vt-font-size-base);
+      font-weight: 300;
+      line-height: var(--vt-control-height);
+      transition: color var(--vt-transition-fast);
+
+      &:hover:not(.is-disabled):not(.is-active) {
+        background-color: var(--vt-bg-hover);
+      }
+
+      &.is-active:not(.is-disabled) {
+        color: var(--vt-text-primary);
+        // Element Plus uses font-weight: bold, which is too heavy next to our
+        // other selected states. Colour carries the emphasis instead.
+        font-weight: var(--vt-font-weight-medium);
+        background-color: var(--vt-bg-hover);
+      }
+
+      &.is-disabled {
+        color: var(--vt-text-disabled);
+      }
+    }
+
+    .el-time-panel__footer {
+      height: auto;
+      padding: var(--vt-space-2) var(--vt-space-3);
+      border-top: 1px solid var(--vt-border-color-soft);
+      line-height: 1;
+    }
+
+    .el-time-panel__btn {
+      height: var(--vt-control-height-sm);
+      margin: 0;
+      padding: 0 var(--vt-space-3);
+      color: var(--vt-text-regular);
+      font-size: var(--vt-font-size-base);
+      line-height: var(--vt-control-height-sm);
+      border-radius: var(--vt-radius-none);
+      transition:
+        color var(--vt-transition-fast),
+        background-color var(--vt-transition-fast);
+
+      &:hover {
+        color: var(--vt-text-primary);
+        background-color: var(--vt-bg-hover);
+      }
+
+      &.confirm {
+        color: var(--vt-color-primary);
+        font-weight: var(--vt-font-weight-medium);
+      }
+    }
+  }
+
   // .el-date-picker {
-  //   // width: 3.32rem;
+  //   // width: 332px;
   // }
 
   // .el-date-range-picker {
-  //   // width: 6.46rem;
+  //   // width: 646px;
   // }
 
   // // ---- Panel ----
   // .el-picker-panel {
   //   background: transparent;
-  //   // line-height: 0.3rem;
+  //   // line-height: 30px;
 
   //   .el-picker-panel__body {
   //     // color: var(--vt-text-primary);
   //   }
 
   //   .el-date-picker__time-header {
-  //     // padding: 0.08rem 0.05rem 0.05rem;
-  //     // font-size: 0.12rem;
-  //     // border-bottom: 0.01rem solid rgba(255, 255, 255, 0.5);
+  //     // padding: 8px 5px 5px;
+  //     // font-size: 12px;
+  //     // border-bottom: 1px solid var(--vt-white-50);
 
   //     .el-date-picker__editor-wrap {
-  //       // padding: 0 0.05rem;
+  //       // padding: 0 5px;
   //     }
   //   }
 
   //   .el-date-picker__header {
-  //     // padding: 0.12rem 0.12rem 0;
+  //     // padding: 12px 12px 0;
 
   //     .el-date-picker__header-label,
   //     .el-picker-panel__icon-btn {
@@ -97,25 +176,25 @@
   //     }
 
   //     .el-picker-panel__icon-btn {
-  //       // margin-top: 0.08rem;
-  //       // font-size: 0.12rem;
+  //       // margin-top: 8px;
+  //       // font-size: 12px;
   //     }
   //   }
 
   //   .el-picker-panel__content {
   //     .el-date-table {
-  //       // font-size: 0.12rem;
+  //       // font-size: 12px;
 
   //       th {
-  //         // padding: 0.05rem;
+  //         // padding: 5px;
   //         // color: var(--vt-text-primary);
-  //         // border-bottom: 0.01rem solid rgba(255, 255, 255, 0.5);
+  //         // border-bottom: 1px solid var(--vt-white-50);
   //       }
 
   //       td {
-  //         // width: 0.32rem;
-  //         // height: 0.3rem;
-  //         // padding: 0.04rem 0;
+  //         // width: 32px;
+  //         // height: 30px;
+  //         // padding: 4px 0;
 
   //         &.available:hover {
   //           // color: var(--vt-color-primary);
@@ -125,12 +204,12 @@
   //   }
 
   //   .el-picker-panel__footer {
-  //     // padding: 0.04rem 0.12rem;
+  //     // padding: 4px 12px;
   //     // background: transparent;
-  //     // border-top: 0.01rem solid rgba(255, 255, 255, 0.5);
+  //     // border-top: 1px solid var(--vt-white-50);
 
   //     .el-picker-panel__link-btn {
-  //       // padding: 0.04rem 0.12rem;
+  //       // padding: 4px 12px;
   //       // color: var(--vt-text-primary);
 
   //       &.is-disabled {
@@ -143,20 +222,20 @@
 
   // // ---- Range content ----
   // .el-date-range-picker__content {
-  //   // padding: 0.16rem;
+  //   // padding: 16px;
   //   // margin: 0;
 
   //   &.is-left {
-  //     // border-right: 0.01rem solid rgba(255, 255, 255, 0.5);
+  //     // border-right: 1px solid var(--vt-white-50);
   //   }
 
   //   .el-date-range-picker__header {
-  //     height: 0.28rem;
+  //     height: 28px;
 
   //     div {
-  //       // margin-right: 0.5rem;
-  //       // margin-left: 0.5rem;
-  //       // font-size: 0.16rem;
+  //       // margin-right: 50px;
+  //       // margin-left: 50px;
+  //       // font-size: 16px;
   //     }
 
   //     .el-picker-panel__icon-btn,
@@ -165,15 +244,15 @@
   //     }
 
   //     .el-picker-panel__icon-btn {
-  //       // margin-top: 0.08rem;
-  //       // font-size: 0.12rem;
+  //       // margin-top: 8px;
+  //       // font-size: 12px;
   //     }
 
   //     .el-date-range-picker__header-label {
-  //       // padding: 0 0.05rem;
-  //       // font-size: 0.16rem;
+  //       // padding: 0 5px;
+  //       // font-size: 16px;
   //       // font-weight: 500;
-  //       // line-height: 0.22rem;
+  //       // line-height: 22px;
   //     }
   //   }
   // }
@@ -181,29 +260,29 @@
   // // ---- Month / Year table ----
   // .el-month-table,
   // .el-year-table {
-  //   // margin: -0.01rem;
-  //   // font-size: 0.12rem;
-  //   // border-spacing: 0.02rem;
+  //   // margin: -1px;
+  //   // font-size: 12px;
+  //   // border-spacing: 2px;
 
   //   td {
-  //     // width: 0.68rem;
-  //     // padding: 0.08rem 0;
+  //     // width: 68px;
+  //     // padding: 8px 0;
 
   //     .el-date-table-cell {
-  //       // height: 0.48rem;
-  //       // padding: 0.06rem 0;
+  //       // height: 48px;
+  //       // padding: 6px 0;
 
   //       .el-date-table-cell__text {
-  //         // width: 0.54rem;
-  //         // height: 0.36rem;
+  //         // width: 54px;
+  //         // height: 36px;
   //         // color: var(--vt-text-primary);
-  //         // line-height: 0.36rem;
+  //         // line-height: 36px;
   //         border-radius: 0;
   //       }
   //     }
 
   //     &.current:not(.disabled) .el-date-table-cell {
-  //       // margin: 0 0.03rem;
+  //       // margin: 0 3px;
   //       border-radius: 0;
 
   //       .el-date-table-cell__text {
@@ -216,15 +295,15 @@
   // // ---- Date cell states ----
   // .el-date-table td {
   //   .el-date-table-cell {
-  //     // height: 0.3rem;
-  //     // padding: 0.03rem 0;
-  //     // line-height: 0.3rem;
+  //     // height: 30px;
+  //     // padding: 3px 0;
+  //     // line-height: 30px;
 
   //     .el-date-table-cell__text {
-  //       // width: 0.24rem;
-  //       // height: 0.24rem;
+  //       // width: 24px;
+  //       // height: 24px;
   //       // color: var(--vt-text-primary);
-  //       // line-height: 0.24rem;
+  //       // line-height: 24px;
   //     }
   //   }
 
@@ -245,17 +324,17 @@
   //   }
 
   //   &.start-date .el-date-table-cell {
-  //     // margin-left: 0.05rem;
+  //     // margin-left: 5px;
   //     background-color: rgba(255, 105, 0, 0.5);
-  //     // border-top-left-radius: 0.15rem;
-  //     // border-bottom-left-radius: 0.15rem;
+  //     // border-top-left-radius: 15px;
+  //     // border-bottom-left-radius: 15px;
   //   }
 
   //   &.end-date .el-date-table-cell {
-  //     // margin-right: 0.05rem;
+  //     // margin-right: 5px;
   //     background-color: rgba(255, 105, 0, 0.5);
-  //     // border-top-right-radius: 0.15rem;
-  //     // border-bottom-right-radius: 0.15rem;
+  //     // border-top-right-radius: 15px;
+  //     // border-bottom-right-radius: 15px;
   //   }
 
   //   &.start-date .el-date-table-cell__text,
@@ -268,62 +347,62 @@
   //     background: transparent;
 
   //     .el-date-table-cell {
-  //       // background: rgba(255, 255, 255, 0.5);
+  //       // background: var(--vt-white-50);
   //     }
   //   }
   // }
 
   // // ---- Time panel ----
   // .el-time-panel {
-  //   // width: 1.8rem;
+  //   // width: 180px;
   //   // margin: 0;
   //   background-color: rgba(26, 48, 86, 1);
-  //   // border: 0.01rem solid rgba(128, 128, 128, 0.5);
-  //   // border-radius: 0.02rem;
+  //   // border: 1px solid rgba(128, 128, 128, 0.5);
+  //   // border-radius: 2px;
 
   //   .el-time-panel__header {
-  //     // padding: 0.16rem 0.2rem;
+  //     // padding: 16px 20px;
   //     // color: var(--vt-text-primary);
   //     // background: transparent;
-  //     // border-bottom: 0.01rem solid rgba(255, 255, 255, 0.5);
+  //     // border-bottom: 1px solid var(--vt-white-50);
 
   //     .el-time-panel__title {
   //       color: var(--vt-text-primary);
-  //       font-size: 0.14rem;
+  //       font-size: 14px;
   //       font-weight: 600;
   //     }
   //   }
 
   //   .el-time-panel__content {
-  //     max-height: 1.92rem;
+  //     max-height: 192px;
 
   //     &::before {
-  //       border-top: 0.01rem solid rgba(255, 255, 255, 0.5);
-  //       border-bottom: 0.01rem solid rgba(255, 255, 255, 0.5);
+  //       border-top: 1px solid var(--vt-white-50);
+  //       border-bottom: 1px solid var(--vt-white-50);
   //     }
 
   //     &::after {
-  //       height: 0.32rem;
-  //       margin-top: -0.16rem;
-  //       padding-top: 0.06rem;
+  //       height: 32px;
+  //       margin-top: -16px;
+  //       padding-top: 6px;
   //     }
 
   //     .el-time-spinner__wrapper {
-  //       max-height: 1.92rem;
+  //       max-height: 192px;
   //     }
 
   //     .el-time-spinner__list {
   //       &::before {
-  //         height: 0.8rem;
+  //         height: 80px;
   //       }
 
   //       &::-webkit-scrollbar {
-  //         width: 0.06rem;
+  //         width: 6px;
   //       }
 
   //       &::-webkit-scrollbar-thumb {
   //         background: rgba(39, 68, 113, 0.7);
-  //         border-radius: 0.03rem;
+  //         border-radius: 3px;
   //       }
 
   //       &::-webkit-scrollbar-track {
@@ -331,19 +410,19 @@
   //       }
 
   //       .el-time-spinner__item {
-  //         height: 0.36rem;
-  //         color: #fff;
-  //         font-size: 0.14rem;
-  //         line-height: 0.36rem;
+  //         height: 36px;
+  //         color: var(--vt-text-primary);
+  //         font-size: 14px;
+  //         line-height: 36px;
   //         transition: all 0.3s ease;
 
   //         &:hover {
-  //           color: #fff;
+  //           color: var(--vt-text-primary);
   //           background: rgba(39, 68, 113, 0.8);
   //         }
 
   //         &.is-active {
-  //           color: #ffffff;
+  //           color: var(--vt-text-primary);
   //           font-weight: 600;
   //           background: rgba(39, 68, 113, 1);
   //         }
@@ -356,33 +435,33 @@
   //     }
 
   //     .el-scrollbar__bar {
-  //       right: 0.02rem;
-  //       border-radius: 0.04rem;
+  //       right: 2px;
+  //       border-radius: 4px;
 
   //       &.is-vertical {
-  //         top: 0.02rem;
-  //         width: 0.06rem;
+  //         top: 2px;
+  //         width: 6px;
 
   //         .el-scrollbar__thumb {
-  //           min-height: 0.2rem;
+  //           min-height: 20px;
   //         }
   //       }
   //     }
   //   }
 
   //   .el-time-panel__footer {
-  //     height: 0.36rem;
-  //     padding: 0.04rem;
-  //     line-height: 0.25rem;
+  //     height: 36px;
+  //     padding: 4px;
+  //     line-height: 25px;
   //     background-color: rgba(26, 48, 86, 1);
-  //     border-top: 0.01rem solid rgba(255, 255, 255, 0.5);
+  //     border-top: 1px solid var(--vt-white-50);
 
   //     .el-time-panel__btn {
-  //       margin: 0.05rem;
-  //       padding: 0 0.05rem;
+  //       margin: 5px;
+  //       padding: 0 5px;
   //       color: var(--vt-text-primary);
-  //       font-size: 0.14rem;
-  //       line-height: 0.16rem;
+  //       font-size: 14px;
+  //       line-height: 16px;
   //       transition: all 0.3s ease;
   //     }
   //   }

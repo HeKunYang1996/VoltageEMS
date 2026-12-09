@@ -50,7 +50,10 @@ export function fetchForecastPV(startTime?: string, endTime?: string): Promise<T
 }
 
 /** 负荷预测时序 */
-export function fetchForecastLoad(startTime?: string, endTime?: string): Promise<TimeSeriesResponse> {
+export function fetchForecastLoad(
+  startTime?: string,
+  endTime?: string,
+): Promise<TimeSeriesResponse> {
   return rawGet<TimeSeriesResponse>(`${BASE}/load`, { start_time: startTime, end_time: endTime })
 }
 

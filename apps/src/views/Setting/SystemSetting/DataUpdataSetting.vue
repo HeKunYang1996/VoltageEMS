@@ -514,7 +514,7 @@ const handleUpdate = async () => {
 
     .loading-icon {
       font-size: 0.16rem;
-      color: #ff6900;
+      color: var(--vt-accent-text);
       animation: rotate 1s linear infinite;
     }
   }

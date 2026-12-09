@@ -4,12 +4,11 @@
 // ============================================
 // ---- Input (base) ----
 .el-input.el-input,
-.el-input-number.el-input-number.is-without-controls .el-input,
 .el-textarea.el-textarea {
-  --el-input-bg-color: var(--vt-bg-input);
+  --el-input-bg-color: var(--vt-control-surface);
   --el-input-border-color: var(--vt-border-color);
-  --el-input-hover-border-color: var(--vt-border-color);
-  --el-input-focus-border-color: var(--vt-border-color);
+  --el-input-hover-border-color: var(--vt-control-hover-border);
+  --el-input-focus-border-color: var(--vt-control-focus);
   --el-input-text-color: var(--vt-text-primary);
   --el-input-placeholder-color: var(--vt-text-placeholder);
   --el-input-icon-color: var(--vt-text-secondary);
@@ -51,36 +50,32 @@
   // ---- Elements ----
   .el-input__prefix,
   .el-input__suffix {
-
     .el-input__prefix-inner,
     .el-input__suffix-inner {
-
       .el-input__icon {
         width: 100%;
         height: 100%;
         margin: 0;
-        font-size: 0.16rem;
+        font-size: 16px;
       }
     }
 
-    .el-input__prefix-inner> :last-child {
-      margin-right: 0.08rem;
+    .el-input__prefix-inner > :last-child {
+      margin-right: 8px;
     }
 
-    .el-input__suffix-inner> :last-child {
-      margin-left: 0.08rem;
+    .el-input__suffix-inner > :last-child {
+      margin-left: 8px;
     }
   }
 
   .el-input__clear,
   .el-input__password {
     color: var(--vt-text-secondary);
-    font-size: 0.16rem;
+    font-size: 16px;
     transition: color var(--vt-transition-fast);
 
-    &:hover {
-      color: var(--vt-text-regular);
-    }
+
   }
 
   .el-input__count {
@@ -95,27 +90,31 @@
     align-items: center;
     position: relative;
     background-color: var(--vt-bg-input);
-    border: 0.01rem solid var(--vt-border-color);
+    border: 1px solid var(--vt-border-color);
     border-radius: var(--vt-radius-none);
     // EP Input also uses inset box-shadow as border; clear it so only our border shows.
     box-shadow: none;
-    // line-height: 0.32rem;
+    // line-height: 32px;
     transition:
       border-color var(--vt-transition-fast),
       box-shadow var(--vt-transition-fast),
       background-color var(--vt-transition-fast);
-    padding: 0.01rem 0.11rem;
+    padding: 1px 11px;
 
-    &:hover,
+    &:hover {
+      border-color: var(--vt-control-border);
+      box-shadow: none;
+    }
+
     &.is-focus,
     &.is-focused {
-      border-color: var(--vt-border-color);
+      border-color: var(--vt-control-focus);
       box-shadow: none;
     }
 
     &.is-disabled {
-      background-color: rgba(255, 255, 255, 0.04);
-      border-color: rgba(148, 166, 197, 0.16);
+      background-color: var(--vt-control-disabled-bg);
+      border-color: var(--vt-control-disabled-border);
       box-shadow: none;
     }
   }
@@ -142,14 +141,14 @@
   }
 
   .el-textarea__inner {
-    min-height: 0.32rem !important;
+    min-height: 32px !important;
   }
 
   // ---- Textarea (separate block) ----
   // .el-textarea {
-  //   --el-input-bg-color: var(--vt-bg-input);
+  //   --el-input-bg-color: var(--vt-control-surface);
   //   --el-input-border-color: var(--vt-border-color);
-  //   --el-input-hover-border-color: var(--vt-border-color);
+  //   --el-input-hover-border-color: var(--vt-control-hover-border);
   //   --el-input-focus-border-color: var(--vt-border-color);
   //   --el-input-text-color: var(--vt-text-primary);
   //   --el-input-placeholder-color: var(--vt-text-placeholder);
@@ -157,9 +156,9 @@
   //   --el-input-transparent-bg-color: transparent;
 
   //   .el-textarea__inner {
-  //     min-height: 0.8rem;
+  //     min-height: 80px;
   //     padding: var(--vt-space-2);
-  //     border: 0.01rem solid var(--vt-border-color);
+  //     border: 1px solid var(--vt-border-color);
   //     border-radius: var(--vt-radius-none);
   //     background-color: var(--vt-bg-input);
   //     color: var(--vt-text-primary);

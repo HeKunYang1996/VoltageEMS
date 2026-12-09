@@ -5,13 +5,13 @@
       <div
         v-if="props.showFullScreen"
         class="line-and-bar-chart-toolbox-item"
-        @click="handleFullScreen"
+        role="button" tabindex="0" aria-label="Enlarge chart" title="Enlarge chart" @keydown.enter="handleFullScreen" @keydown.space.prevent="handleFullScreen" @click="handleFullScreen"
       >
         <el-icon>
           <ZoomIn />
         </el-icon>
       </div>
-      <div v-if="props.showDownload" class="line-and-bar-chart-toolbox-item" @click="handleExport">
+      <div v-if="props.showDownload" class="line-and-bar-chart-toolbox-item" role="button" tabindex="0" aria-label="Download chart data" title="Download chart data" @keydown.enter="handleExport" @keydown.space.prevent="handleExport" @click="handleExport">
         <el-icon>
           <Download />
         </el-icon>
@@ -42,19 +42,20 @@ import {
   GridComponent,
   LegendComponent,
   ToolboxComponent,
+  DataZoomComponent,
 } from 'echarts/components'
 import { SVGRenderer } from 'echarts/renderers'
-import { useGlobalStore } from '@/stores/global'
 import FullSceenDialog from '@/components/dialog/fullSceenDialog.vue'
 import { ZoomIn, Download } from '@element-plus/icons-vue'
 import * as XLSX from 'xlsx'
 import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { pxToResponsive } from '@/utils/responsive'
+import { chartNumber, chartText } from '@/utils/chartText'
+import { resolveGridConfig, type GridConfig } from '@/utils/chartGrid'
+import { useEChart } from '@/composables/useEChart'
+import { chartTheme } from '@/utils/cssVar'
 
-const fullScreenDialogRef = ref()
-const fullScreenChartRef = ref<HTMLDivElement | null>(null)
-const globalStore = useGlobalStore()
-let fullScreenChartInstance: echarts.ECharts | null = null
+const __chartTheme = computed(() => chartTheme())
 
 echarts.use([
   LineChart,
@@ -64,12 +65,13 @@ echarts.use([
   LegendComponent,
   SVGRenderer,
   ToolboxComponent,
+  DataZoomComponent,
 ])
 
 // 定义数据类型
 interface LineSeriesData {
   name: string
-  data: number[]
+  data: (number | null)[]
   color: string
   type: 'line'
   yAxisIndex?: number // 支持多y轴
@@ -77,7 +79,7 @@ interface LineSeriesData {
 
 interface BarSeriesData {
   name: string
-  data: number[]
+  data: (number | null)[]
   color: string
   type: 'bar'
   yAxisIndex?: number // 支持多y轴
@@ -105,6 +107,13 @@ const props = withDefaults(
   defineProps<{
     xAxiosOption: XAxisOption
     yAxiosOption: YAxisOption
+    tooltipLabels?: string[]
+    combinedLegend?: boolean
+    legendTop?: number
+    rightMin?: number
+    rightMax?: number
+    stackBars?: boolean
+    smooth?: boolean
     lineSeries: LineSeriesData[]
     barSeries: BarSeriesData[]
     title?: string
@@ -127,19 +136,18 @@ const props = withDefaults(
     fullScreenGridConfig: () => ({
       left: 50,
       right: 50,
-      top: 90,
+      top: 110,
       bottom: 50,
     }),
     showToolbox: true,
+    stackBars: true,
+    smooth: true,
     showFullScreen: true,
     showDownload: true,
     enableAutoScroll: true,
     autoScrollInterval: 2000,
   },
 )
-
-const chartRef = ref<HTMLDivElement | null>(null)
-let chartInstance: echarts.ECharts | null = null
 
 // 自动滑动相关变量
 const isAutoScrolling = ref(false)
@@ -149,19 +157,6 @@ const isHovered = ref(false)
 
 // 合并所有系列数据
 const allSeries = computed(() => [...props.lineSeries, ...props.barSeries])
-
-// 监听侧边栏折叠状态变化
-watch(
-  () => globalStore.isCollapse,
-  () => {
-    nextTick(() => {
-      setTimeout(() => {
-        chartInstance?.dispose()
-        initChart()
-      }, 300)
-    })
-  },
-)
 
 // 通用tooltip formatter，支持自定义大小
 function customTooltipFormatter(
@@ -176,7 +171,7 @@ function customTooltipFormatter(
   },
 ) {
   const { width, fontSize, itemFontSize, itemLineHeight, dotSize, gap } = sizeConfig
-  const name = params[0]?.axisValueLabel || params[0]?.name || ''
+  const name = chartText(props.tooltipLabels?.[params[0]?.dataIndex] ?? params[0]?.axisValueLabel ?? params[0]?.name ?? '')
   let html = `
     <div style="
       max-width:${width}px;
@@ -225,9 +220,9 @@ function customTooltipFormatter(
             ${iconStyle}
             margin-right:${dotSize / 2}px;
           "></span>
-          <span>${item.seriesName}</span>
+          <span>${chartText(item.seriesName)}</span>
         </div>
-        <div style="font-weight:600;">${item.value}${unit}</div>
+        <div style="font-weight:600;">${chartNumber(item.value)}${chartText(unit)}</div>
       </div>
     `
   })
@@ -236,19 +231,7 @@ function customTooltipFormatter(
 }
 
 function getGridConfig(isFullScreen: boolean) {
-  return isFullScreen
-    ? {
-        left: pxToResponsive(props.fullScreenGridConfig.left || 50),
-        right: pxToResponsive(props.fullScreenGridConfig.right || 50),
-        top: pxToResponsive(props.fullScreenGridConfig.top || 90),
-        bottom: pxToResponsive(props.fullScreenGridConfig.bottom || 50),
-      }
-    : {
-        left: pxToResponsive(props.gridConfig.left || 0),
-        right: pxToResponsive(props.gridConfig.right || 0),
-        top: pxToResponsive(props.gridConfig.top || 45),
-        bottom: pxToResponsive(props.gridConfig.bottom || 10),
-      }
+  return resolveGridConfig(isFullScreen, props.gridConfig, props.fullScreenGridConfig)
 }
 
 // 统一生成option的方法
@@ -284,13 +267,13 @@ function getChartOption({ isFullScreen = false }: { isFullScreen?: boolean }) {
           show: true,
           type: 'plain',
           orient: 'horizontal',
-          right: pxToResponsive(50),
-          top: pxToResponsive(40),
+          right: pxToResponsive(120),
+          top: pxToResponsive(48),
           itemWidth: pxToResponsive(20),
           itemHeight: pxToResponsive(5),
           itemGap: pxToResponsive(40),
           textStyle: {
-            color: 'rgba(255, 255, 255, 0.6)',
+            color: __chartTheme.value.textSecondary,
             fontSize: pxToResponsive(18),
             fontFamily: 'Arimo',
             fontWeight: 400,
@@ -308,7 +291,7 @@ function getChartOption({ isFullScreen = false }: { isFullScreen?: boolean }) {
           itemHeight: pxToResponsive(20),
           itemGap: pxToResponsive(25),
           textStyle: {
-            color: 'rgba(255, 255, 255, 0.6)',
+            color: __chartTheme.value.textSecondary,
             fontSize: pxToResponsive(18),
             fontFamily: 'Arimo',
             fontWeight: 400,
@@ -323,12 +306,12 @@ function getChartOption({ isFullScreen = false }: { isFullScreen?: boolean }) {
           type: 'plain',
           orient: 'horizontal',
           right: '45%',
-          top: pxToResponsive(10),
+          top: pxToResponsive(props.legendTop ?? 10),
           itemWidth: pxToResponsive(10),
           itemHeight: pxToResponsive(3),
           itemGap: pxToResponsive(25),
           textStyle: {
-            color: 'rgba(255, 255, 255, 0.6)',
+            color: __chartTheme.value.textSecondary,
             fontSize: pxToResponsive(12),
             fontFamily: 'Arimo',
             fontWeight: 400,
@@ -341,12 +324,12 @@ function getChartOption({ isFullScreen = false }: { isFullScreen?: boolean }) {
           type: 'plain',
           orient: 'horizontal',
           right: '5%',
-          top: pxToResponsive(10),
+          top: pxToResponsive(props.legendTop ?? 10),
           itemWidth: pxToResponsive(12),
           itemHeight: pxToResponsive(12),
           itemGap: pxToResponsive(25),
           textStyle: {
-            color: 'rgba(255, 255, 255, 0.6)',
+            color: __chartTheme.value.textSecondary,
             fontSize: pxToResponsive(12),
             fontFamily: 'Arimo',
             fontWeight: 400,
@@ -355,6 +338,7 @@ function getChartOption({ isFullScreen = false }: { isFullScreen?: boolean }) {
         },
       ]
 
+  const chartLegend = props.combinedLegend ? [{ ...legend[0], left: undefined, right: 0, type: 'scroll', data: allSeries.value.map(series => series.name) }] : legend
   const grid = getGridConfig(isFullScreen)
 
   const xAxis = isFullScreen
@@ -362,7 +346,7 @@ function getChartOption({ isFullScreen = false }: { isFullScreen?: boolean }) {
         type: 'category',
         name: xUnit,
         nameTextStyle: {
-          color: 'rgba(255, 255, 255, 0.6)',
+          color: __chartTheme.value.textSecondary,
           fontFamily: 'Arimo',
           fontWeight: 400,
           fontSize: pxToResponsive(16),
@@ -375,7 +359,7 @@ function getChartOption({ isFullScreen = false }: { isFullScreen?: boolean }) {
         },
         axisLine: { show: false },
         axisLabel: {
-          color: 'rgba(255, 255, 255, 0.6)',
+          color: __chartTheme.value.textSecondary,
           fontFamily: 'Arimo',
           fontWeight: 400,
           fontSize: pxToResponsive(16),
@@ -387,7 +371,7 @@ function getChartOption({ isFullScreen = false }: { isFullScreen?: boolean }) {
         type: 'category',
         name: xUnit,
         nameTextStyle: {
-          color: 'rgba(255, 255, 255, 0.6)',
+          color: __chartTheme.value.textSecondary,
           fontFamily: 'Arimo',
           fontWeight: 400,
           fontSize: pxToResponsive(12),
@@ -400,7 +384,7 @@ function getChartOption({ isFullScreen = false }: { isFullScreen?: boolean }) {
         },
         axisLine: { show: false },
         axisLabel: {
-          color: 'rgba(255, 255, 255, 0.6)',
+          color: __chartTheme.value.textSecondary,
           fontFamily: 'Arimo',
           fontWeight: 400,
           fontSize: pxToResponsive(12),
@@ -413,9 +397,10 @@ function getChartOption({ isFullScreen = false }: { isFullScreen?: boolean }) {
   const yAxisLeft = isFullScreen
     ? {
         type: 'value',
+        minInterval: 0.01,
         name: yUnit?.[0] ?? '',
         nameTextStyle: {
-          color: 'rgba(255, 255, 255, 0.6)',
+          color: __chartTheme.value.textSecondary,
           fontFamily: 'Arimo',
           fontWeight: 400,
           fontSize: pxToResponsive(16),
@@ -425,7 +410,8 @@ function getChartOption({ isFullScreen = false }: { isFullScreen?: boolean }) {
         axisLine: { show: false },
         axisTick: { show: false },
         axisLabel: {
-          color: 'rgba(255, 255, 255, 0.6)',
+          formatter: (value: number) => chartNumber(value),
+          color: __chartTheme.value.textSecondary,
           fontFamily: 'Arimo',
           fontWeight: 400,
           fontSize: pxToResponsive(16),
@@ -441,9 +427,10 @@ function getChartOption({ isFullScreen = false }: { isFullScreen?: boolean }) {
       }
     : {
         type: 'value',
+        minInterval: 0.01,
         name: yUnit?.[0] ?? '',
         nameTextStyle: {
-          color: 'rgba(255, 255, 255, 0.6)',
+          color: __chartTheme.value.textSecondary,
           fontFamily: 'Arimo',
           fontWeight: 400,
           fontSize: pxToResponsive(12),
@@ -453,7 +440,8 @@ function getChartOption({ isFullScreen = false }: { isFullScreen?: boolean }) {
         axisLine: { show: false },
         axisTick: { show: false },
         axisLabel: {
-          color: 'rgba(255, 255, 255, 0.6)',
+          formatter: (value: number) => chartNumber(value),
+          color: __chartTheme.value.textSecondary,
           fontFamily: 'Arimo',
           fontWeight: 400,
           fontSize: pxToResponsive(12),
@@ -473,9 +461,12 @@ function getChartOption({ isFullScreen = false }: { isFullScreen?: boolean }) {
   const yAxisRight = isFullScreen
     ? {
         type: 'value',
+        minInterval: 0.01,
         name: yUnitRight,
+        min: props.rightMin,
+        max: props.rightMax,
         nameTextStyle: {
-          color: 'rgba(255, 255, 255, 0.6)',
+          color: __chartTheme.value.textSecondary,
           fontFamily: 'Arimo',
           fontWeight: 400,
           fontSize: pxToResponsive(16),
@@ -486,7 +477,8 @@ function getChartOption({ isFullScreen = false }: { isFullScreen?: boolean }) {
         axisLine: { show: false },
         axisTick: { show: false },
         axisLabel: {
-          color: 'rgba(255, 255, 255, 0.6)',
+          formatter: (value: number) => chartNumber(value),
+          color: __chartTheme.value.textSecondary,
           fontFamily: 'Arimo',
           fontWeight: 400,
           fontSize: pxToResponsive(16),
@@ -495,9 +487,12 @@ function getChartOption({ isFullScreen = false }: { isFullScreen?: boolean }) {
       }
     : {
         type: 'value',
+        minInterval: 0.01,
         name: yUnitRight,
+        min: props.rightMin,
+        max: props.rightMax,
         nameTextStyle: {
-          color: 'rgba(255, 255, 255, 0.6)',
+          color: __chartTheme.value.textSecondary,
           fontFamily: 'Arimo',
           fontWeight: 400,
           fontSize: pxToResponsive(12),
@@ -508,7 +503,8 @@ function getChartOption({ isFullScreen = false }: { isFullScreen?: boolean }) {
         axisLine: { show: false },
         axisTick: { show: false },
         axisLabel: {
-          color: 'rgba(255, 255, 255, 0.6)',
+          formatter: (value: number) => chartNumber(value),
+          color: __chartTheme.value.textSecondary,
           fontFamily: 'Arimo',
           fontWeight: 400,
           fontSize: pxToResponsive(12),
@@ -522,7 +518,8 @@ function getChartOption({ isFullScreen = false }: { isFullScreen?: boolean }) {
     ? {
         itemSize: 20,
         itemGap: 26,
-        top: -18,
+        // 必须为正数：ECharts 画布会裁切超出部分，负值会让图标被切掉
+        top: 8,
         right: 40,
         iconStyle: {
           // color: '#fff',
@@ -595,8 +592,9 @@ function getChartOption({ isFullScreen = false }: { isFullScreen?: boolean }) {
       name: s.name,
       type: 'bar',
       data: s.data,
-      stack: 'data',
-      barWidth: '50%',
+      stack: props.stackBars ? 'data' : undefined,
+      barWidth: props.stackBars ? '50%' : undefined,
+      barMaxWidth: props.stackBars ? undefined : pxToResponsive(16),
       // barGap: '-85%',
       itemStyle: {
         color: s.color,
@@ -619,7 +617,7 @@ function getChartOption({ isFullScreen = false }: { isFullScreen?: boolean }) {
       name: s.name,
       type: 'line',
       data: s.data,
-      smooth: true,
+      smooth: props.smooth,
       symbol: 'circle',
       symbolSize: 0,
       lineStyle: {
@@ -645,8 +643,8 @@ function getChartOption({ isFullScreen = false }: { isFullScreen?: boolean }) {
     ? {
         trigger: 'axis',
         confine: true,
-        backgroundColor: '#3f4f75',
-        borderColor: 'rgba(255,255,255,0.12)',
+        backgroundColor: __chartTheme.value.tooltipBg,
+        borderColor: __chartTheme.value.textFaint,
         borderWidth: pxToResponsive(2),
         padding: [pxToResponsive(30), pxToResponsive(40), pxToResponsive(30), pxToResponsive(40)],
         extraCssText: `
@@ -658,13 +656,13 @@ function getChartOption({ isFullScreen = false }: { isFullScreen?: boolean }) {
           fontFamily: 'Arimo',
           fontWeight: 400,
           fontSize: pxToResponsive(24),
-          color: 'rgba(255,255,255,0.85)',
+          color: __chartTheme.value.textMuted,
           lineHeight: pxToResponsive(32),
         },
         axisPointer: {
           type: 'shadow',
           shadowStyle: {
-            color: 'rgba(79, 173, 247, 0.08)',
+            color: __chartTheme.value.gridFill,
           },
           lineStyle: {
             width: pxToResponsive(2),
@@ -675,8 +673,8 @@ function getChartOption({ isFullScreen = false }: { isFullScreen?: boolean }) {
     : {
         trigger: 'axis',
         confine: true,
-        backgroundColor: '#3f4f75',
-        borderColor: 'rgba(255,255,255,0.12)',
+        backgroundColor: __chartTheme.value.tooltipBg,
+        borderColor: __chartTheme.value.textFaint,
         borderWidth: pxToResponsive(1),
         padding: [pxToResponsive(10), pxToResponsive(16), pxToResponsive(10), pxToResponsive(16)],
         extraCssText: `
@@ -688,13 +686,13 @@ function getChartOption({ isFullScreen = false }: { isFullScreen?: boolean }) {
           fontFamily: 'Arimo',
           fontWeight: 400,
           fontSize: pxToResponsive(12),
-          color: 'rgba(255,255,255,0.85)',
+          color: __chartTheme.value.textMuted,
           lineHeight: pxToResponsive(18),
         },
         axisPointer: {
           type: 'shadow',
           shadowStyle: {
-            color: 'rgba(79, 173, 247, 0.08)',
+            color: __chartTheme.value.gridFill,
           },
           lineStyle: {
             width: pxToResponsive(1),
@@ -724,7 +722,7 @@ function getChartOption({ isFullScreen = false }: { isFullScreen?: boolean }) {
           start: shouldAutoScroll ? (scrollStart / totalDataLength) * 100 : 0,
           end: shouldAutoScroll
             ? (scrollEnd / totalDataLength) * 100
-            : Math.min(100, (visibleCount / totalDataLength) * 100),
+            : props.enableAutoScroll ? Math.min(100, (visibleCount / totalDataLength) * 100) : 100,
         },
       ]
     : [
@@ -734,12 +732,12 @@ function getChartOption({ isFullScreen = false }: { isFullScreen?: boolean }) {
           start: shouldAutoScroll ? (scrollStart / totalDataLength) * 100 : 0,
           end: shouldAutoScroll
             ? (scrollEnd / totalDataLength) * 100
-            : Math.min(100, (visibleCount / totalDataLength) * 100),
+            : props.enableAutoScroll ? Math.min(100, (visibleCount / totalDataLength) * 100) : 100,
         },
       ]
 
   return {
-    legend,
+    legend: chartLegend,
     grid,
     tooltip,
     xAxis,
@@ -797,46 +795,24 @@ const resumeAutoScroll = () => {
   }
 }
 
-// 初始化echarts
-const initChart = () => {
-  if (!chartRef.value) return
-  if (chartInstance) {
-    chartInstance.dispose()
-  }
-  chartInstance = echarts.init(chartRef.value, undefined, { renderer: 'svg' })
-  chartInstance.setOption(getChartOption({ isFullScreen: false }))
-
-  // 添加鼠标事件监听 - 监听整个图表容器
-  if (chartRef.value) {
-    chartRef.value.addEventListener('mouseenter', pauseAutoScroll)
-    chartRef.value.addEventListener('mouseleave', resumeAutoScroll)
-  }
-}
-
-// 初始化全屏图表
-const initFullScreenChart = () => {
-  if (!fullScreenChartRef.value) return
-  if (fullScreenChartInstance) {
-    fullScreenChartInstance.dispose()
-  }
-  fullScreenChartInstance = echarts.init(fullScreenChartRef.value, undefined, { renderer: 'svg' })
-  fullScreenChartInstance.setOption(getChartOption({ isFullScreen: true }))
-
-  // 添加鼠标事件监听 - 监听整个图表容器
-  if (fullScreenChartRef.value) {
-    fullScreenChartRef.value.addEventListener('mouseenter', pauseAutoScroll)
-    fullScreenChartRef.value.addEventListener('mouseleave', resumeAutoScroll)
-  }
-}
-
-const handleFullScreen = () => {
-  fullScreenDialogRef.value.dialogVisible = true
-  nextTick(() => {
-    setTimeout(() => {
-      initFullScreenChart()
-    }, 100)
-  })
-}
+// 图表实例生命周期（初始化 / resize / 全屏 / 侧边栏折叠重建）统一交给 useEChart。
+// onAfterInit 钩子把 autoScroll 的鼠标悬停监听挂到图表容器上。
+const {
+  chartRef,
+  fullScreenChartRef,
+  fullScreenDialogRef,
+  chartInstance,
+  initChart,
+  handleFullScreen,
+} = useEChart({
+  getOption: ({ isFullScreen }) => getChartOption({ isFullScreen }),
+  onAfterInit: (_instance, ctx) => {
+    const container = ctx.isFullScreen ? fullScreenChartRef.value : chartRef.value
+    if (!container) return
+    container.addEventListener('mouseenter', pauseAutoScroll)
+    container.addEventListener('mouseleave', resumeAutoScroll)
+  },
+})
 
 const handleExport = () => {
   // 准备导出数据
@@ -858,9 +834,9 @@ const handleExport = () => {
 
   // 添加数据
   props.xAxiosOption.xAxiosData.forEach((time: string, index: number) => {
-    const row: (string | number)[] = [time]
+    const row: (string | number)[] = [props.tooltipLabels?.[index] ?? time]
     allSeries.value.forEach((series: SeriesData) => {
-      row.push(series.data[index] || 0)
+      row.push(series.data[index] ?? '')
     })
     exportData.push(row)
   })
@@ -879,27 +855,8 @@ const handleExport = () => {
   XLSX.writeFile(wb, fileName)
 }
 
-// 监听窗口大小变化，重新调整全屏图表
-const resizeFullScreenChart = () => {
-  if (fullScreenChartInstance && fullScreenDialogRef.value.dialogVisible) {
-    setTimeout(() => {
-      fullScreenChartInstance?.setOption(getChartOption({ isFullScreen: true }), true)
-      fullScreenChartInstance?.resize()
-    }, 300)
-  }
-}
-
-const resizeChart = () => {
-  setTimeout(() => {
-    if (chartInstance) {
-      chartInstance.setOption(getChartOption({ isFullScreen: false }), true)
-      chartInstance.resize()
-    }
-  }, 300)
-}
-
 watch(
-  () => [props.xAxiosOption.xAxiosData, props.lineSeries, props.barSeries],
+  () => [props.xAxiosOption.xAxiosData, props.lineSeries, props.barSeries, props.yAxiosOption, props.tooltipLabels, props.combinedLegend, props.rightMin, props.rightMax, props.stackBars, props.smooth],
   () => {
     // 重置滑动位置
     currentScrollIndex.value = 0
@@ -916,12 +873,8 @@ watch(
   { deep: true },
 )
 
+// 自动滑动在挂载后启动；resize / 卸载清理由 useEChart 负责
 onMounted(() => {
-  initChart()
-  window.addEventListener('resize', resizeChart)
-  window.addEventListener('resize', resizeFullScreenChart)
-
-  // 启动自动滑动
   if (props.enableAutoScroll) {
     nextTick(() => {
       startAutoScroll()
@@ -930,22 +883,14 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
-  window.removeEventListener('resize', resizeChart)
-  window.removeEventListener('resize', resizeFullScreenChart)
-
-  // 清理鼠标事件监听器
-  if (chartRef.value) {
-    chartRef.value.removeEventListener('mouseenter', pauseAutoScroll)
-    chartRef.value.removeEventListener('mouseleave', resumeAutoScroll)
-  }
-  if (fullScreenChartRef.value) {
-    fullScreenChartRef.value.removeEventListener('mouseenter', pauseAutoScroll)
-    fullScreenChartRef.value.removeEventListener('mouseleave', resumeAutoScroll)
-  }
-
+  // 清理 autoScroll 的鼠标监听与定时器（resize 监听与实例销毁由 useEChart 处理）
+  const mainContainer = chartRef.value
+  const fullContainer = fullScreenChartRef.value
+  mainContainer?.removeEventListener('mouseenter', pauseAutoScroll)
+  mainContainer?.removeEventListener('mouseleave', resumeAutoScroll)
+  fullContainer?.removeEventListener('mouseenter', pauseAutoScroll)
+  fullContainer?.removeEventListener('mouseleave', resumeAutoScroll)
   stopAutoScroll()
-  chartInstance?.dispose()
-  fullScreenChartInstance?.dispose()
 })
 </script>
 

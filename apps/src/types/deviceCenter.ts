@@ -1,3 +1,5 @@
+import type { PointMeasurementAttr, PointTypeMeta } from '@/types/deviceConfiguration'
+
 export interface DeviceInstance {
   instance_id: number
   instance_name: string
@@ -13,14 +15,17 @@ export interface DeviceTopologyFlow {
   edges: Array<{ source: string; target: string }>
 }
 
-export interface DeviceMeasurement {
+export interface DeviceMeasurement extends PointTypeMeta {
   measurement_id: number
   name: string
   unit?: string | null
+  attr?: PointMeasurementAttr | null
 }
 
 export interface DeviceProduct {
   product_name: string
+  displayName?: string | null
+  type?: string | null
   measurements: DeviceMeasurement[]
 }
 
@@ -30,6 +35,7 @@ export interface DeviceSnapshot {
 }
 
 export type DeviceKind =
+  | 'pv'
   | 'hybrid'
   | 'inverter'
   | 'battery'
@@ -48,13 +54,19 @@ export interface DeviceMetric {
   timestamp: number | null
   available: boolean
   quality: DataQuality
+  /** Set when a numeric state code was translated into a label (e.g. Running / Stopped). */
+  tone?: 'success' | 'warning' | 'info'
+  /** Product `attr.displayGroup`; monitoring tiles with the same group are shown together. */
+  group?: string
 }
 
-export type DeviceConnectionStatus = 'online' | 'offline' | 'disconnected'
+export type DeviceConnectionStatus = 'connected' | 'partial' | 'disconnected'
 
 export interface DeviceOverview extends DeviceInstance {
   kind: DeviceKind
   typeLabel: string
+  /** Product catalog `type` (`Inverter`, `ESS`, `Generator`, `Meter`, `Load`), the topology library grouping. */
+  productType?: string | null
   metrics: DeviceMetric[]
   /** Aggregate data freshness for detail views; not shown as its own table column. */
   quality: DataQuality
@@ -71,4 +83,11 @@ export interface DeviceOverview extends DeviceInstance {
 export interface DeviceRelation {
   source: number
   target: number
+}
+
+export interface DeviceProperty {
+  property_id: number
+  name: string
+  unit?: string | null
+  value?: unknown
 }

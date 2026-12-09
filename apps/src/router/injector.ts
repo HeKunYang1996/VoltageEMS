@@ -39,30 +39,10 @@ export async function ensureRoutesInjected() {
     throw new Error('No valid roles for route injection')
   }
   const allowed = filterByRoles(dynamicRoutes, userRoles)
-  // 递归添加路由及其子路由
-  function addRouteWithChildren(route: RouteItem, parentName?: string) {
-    // 创建路由对象，移除 children 避免重复添加
-    const { children, ...routeWithoutChildren } = route
-
-    if (parentName) {
-      // 作为子路由添加
-      router.addRoute(parentName, routeWithoutChildren as any)
-    } else {
-      // 作为根路由的子路由添加
-      router.addRoute('main', routeWithoutChildren as any)
-    }
-
-    // 递归添加子路由
-    if (children && children.length > 0) {
-      children.forEach((child) => {
-        addRouteWithChildren(child, route.name)
-      })
-    }
-  }
-
-  // 添加所有过滤后的路由
+  // Keep grouping records and their children together. Registering a componentless
+  // parent first leaves its normalized children empty and triggers router warnings.
   allowed.forEach((route) => {
-    addRouteWithChildren(route)
+    router.addRoute('main', route as any)
   })
 
   // 设置根路由重定向到第一个动态路由

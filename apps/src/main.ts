@@ -8,6 +8,7 @@ import 'element-plus/theme-chalk/el-message-box.css'
 import 'element-plus/es/components/notification/style/css'
 import './assets/main.css'
 import App from './App.vue'
+import { tableOverflowDirective } from './utils/tableOverflow'
 import router from './router'
 import './router/guard' // 注册路由守卫
 import {
@@ -32,6 +33,7 @@ app.use(router)
 // app.use(vFitColumns)
 // 注册自定义指令 v-permission
 app.directive('permission', permissionDirective)
+app.directive('table-overflow', tableOverflowDirective)
 // 注册自定义指令 v-fit-columns（自动适配列宽）
 app.directive('fit-columns', fitColumnsDirective)
 // 注册自定义指令 v-throttle

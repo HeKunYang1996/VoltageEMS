@@ -1,28 +1,24 @@
 <template>
   <section class="device-topology">
-    <header class="device-topology__toolbar">
-      <div>
-        <strong>Device relationships</strong>
-      </div>
-      <div class="device-topology__controls">
-        <el-radio-group v-model="density" size="small" aria-label="Topology information density"
-          ><el-radio-button value="simple">Simple</el-radio-button
-          ><el-radio-button value="detail">Detailed</el-radio-button></el-radio-group
-        >
-        <el-button :icon="ZoomOut" circle aria-label="Zoom out" @click="zoomBy(0.8)" />
-        <el-button :icon="ZoomIn" circle aria-label="Zoom in" @click="zoomBy(1.25)" />
-        <el-button :icon="FullScreen" aria-label="Fit topology to view" @click="fitView"
-          >Fit view</el-button
-        >
-      </div>
-    </header>
+    <ul class="device-topology__legend" aria-label="Connection legend">
+      <li class="is-connected"><i aria-hidden="true" />Connected</li>
+      <li class="is-partial"><i aria-hidden="true" />Partially connected</li>
+      <li class="is-disconnected"><i aria-hidden="true" />Disconnected</li>
+    </ul>
+    <div class="device-topology__zoom" aria-label="Topology zoom controls">
+      <el-button :icon="ZoomOut" circle aria-label="Zoom out" @click="zoomBy(0.85)" />
+      <el-button :icon="ZoomIn" circle aria-label="Zoom in" @click="zoomBy(1.18)" />
+      <el-button :icon="FullScreen" circle aria-label="Fit to canvas" @click="zoomToFit" />
+    </div>
     <div
       ref="canvas"
       class="device-topology__canvas"
+      :class="{ 'is-panning': panning }"
       @pointerdown="startPan"
       @pointermove="movePan"
-      @pointerup="stopPan"
-      @pointercancel="stopPan"
+      @pointerup="endPan"
+      @pointercancel="endPan"
+      @wheel="wheelZoom"
     >
       <div
         v-if="devices.length"
@@ -30,7 +26,8 @@
         :style="{
           width: `${graphSize.width}px`,
           height: `${graphSize.height}px`,
-          transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+          transform: `scale(${zoom})`,
+          transformOrigin: '0 0',
         }"
       >
         <svg
@@ -43,63 +40,65 @@
             v-for="edge in relations"
             :key="`${edge.source}-${edge.target}`"
             :d="edgePath(edge)"
-            :class="{ 'is-selected': [edge.source, edge.target].includes(selectedId ?? -1) }"
           />
         </svg>
-        <button
+        <article
           v-for="device in devices"
           :key="device.instance_id"
-          :ref="(el) => setElement(device.instance_id, el as HTMLElement | null)"
-          type="button"
           class="device-topology__node"
+          role="link"
+          tabindex="0"
+          :aria-label="`View ${device.instance_name} details`"
+          @click="openDetail(device)"
+          @keydown.enter.prevent="openDetail(device)"
+          @pointermove="moveHighlight"
+          @pointerleave="clearHighlight"
           :class="{
-            'is-selected': selectedId === device.instance_id,
+            [`is-${device.connectionState.status}`]: true,
             'is-muted': !matchingIds.includes(device.instance_id),
+            'is-clickable': true,
           }"
           :style="{
             left: `${positions[device.instance_id]?.x ?? 0}px`,
             top: `${positions[device.instance_id]?.y ?? 0}px`,
+            height: `${NODE_H}px`,
           }"
-          :aria-label="`Select ${device.instance_name}`"
-          :aria-pressed="selectedId === device.instance_id"
-          @click="emit('select', device.instance_id)"
         >
-          <div class="device-topology__identity">
-            <DeviceGlyph :kind="device.kind" />
-            <div>
-              <strong>{{ device.instance_name }}</strong
-              ><span>{{ device.typeLabel }}</span>
+          <div class="device-topology__head">
+            <DeviceGlyph :kind="device.kind" :product-name="device.product_name" />
+            <div class="device-topology__title">
+              <strong>{{ device.instance_name }}</strong>
+              <span>{{ device.typeLabel }}</span>
             </div>
           </div>
-          <div v-if="density === 'detail'" class="device-topology__metrics">
-            <div v-for="metric in device.metrics.slice(0, 2)" :key="metric.id">
-              <span>{{ metric.name }}</span
-              ><strong
-                >{{ metric.value }} <small>{{ metric.unit }}</small></strong
+          <ul class="device-topology__metrics">
+            <li v-for="metric in device.metrics.slice(0, 3)" :key="metric.id">
+              <span>{{ metric.name }}</span>
+              <strong
+                >{{ metric.value }}<small v-if="metric.unit"> {{ metric.unit }}</small></strong
               >
-            </div>
-            <span v-if="!device.metrics.length">No overview data</span>
+            </li>
+            <li v-if="!device.metrics.length" class="device-topology__metrics-empty">
+              No overview data
+            </li>
+          </ul>
+          <div class="device-topology__footer">
+            <span
+              class="device-topology__updated"
+              :class="{ 'is-stale': device.quality === 'stale' }"
+              :title="
+                device.updatedAt
+                  ? `Oldest overview sample: ${new Date(device.updatedAt).toLocaleString()}`
+                  : 'Source timestamp unavailable'
+              "
+              >{{ device.updatedAt ? formatSampleClock(device.updatedAt) : 'No data'
+              }}<em v-if="device.quality === 'stale'">Outdated</em></span
+            >
+            <span class="device-topology__status" :class="`is-${device.connectionState.status}`"
+              ><i aria-hidden="true" />{{ device.connectionState.text }}</span
+            >
           </div>
-          <div
-            class="device-topology__quality"
-            :class="`device-topology__quality--${device.connectionState.status}`"
-          >
-            <span />{{ device.connectionState.text }}
-          </div>
-          <div v-if="device.attachments.length" class="device-topology__attachments">
-            <div v-for="pv in device.attachments" :key="pv.instance_id">
-              <el-icon><Sunny /></el-icon><span>{{ pv.instance_name }}</span
-              ><span
-                v-if="density === 'detail' && pv.metrics[0]"
-                :class="{ 'is-unverified': pv.metrics[0].quality !== 'fresh' }"
-                >{{ pv.metrics[0].value }} {{ pv.metrics[0].unit
-                }}<small v-if="pv.metrics[0].quality !== 'fresh'">
-                  · {{ qualityLabel(pv.metrics[0].quality) }}</small
-                ></span
-              >
-            </div>
-          </div>
-        </button>
+        </article>
       </div>
       <el-empty v-else description="No devices in the saved topology" />
     </div>
@@ -107,376 +106,551 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useResizeObserver } from '@vueuse/core'
-import { FullScreen, ZoomIn, ZoomOut, Sunny } from '@element-plus/icons-vue'
+import { ZoomIn, ZoomOut, FullScreen } from '@element-plus/icons-vue'
 import type { DeviceOverview, DeviceRelation } from '@/types/deviceCenter'
-import { qualityLabel } from '@/utils/deviceCenter'
+import { formatSampleClock } from '@/utils/deviceCenter'
+import { layoutDeviceTopology } from '@/utils/topologyLayout'
 import DeviceGlyph from './DeviceGlyph.vue'
 
 const props = defineProps<{
   devices: DeviceOverview[]
   relations: DeviceRelation[]
-  selectedId: number | null
   matchingIds: number[]
 }>()
-const emit = defineEmits<{ select: [id: number] }>()
-const canvas = ref<HTMLElement>()
-const density = ref('detail')
-const scale = ref(1)
-const zoom = ref(1)
-const pan = reactive({ x: 0, y: 0 })
-const viewport = reactive({ width: 0, height: 0 })
-const measured = ref<Record<number, { width: number; height: number }>>({})
-const elements = new Map<number, HTMLElement>()
-let observer: ResizeObserver | undefined
-let drag: { id: number; x: number; y: number; panX: number; panY: number } | null = null
+const emit = defineEmits<{ detail: [id: number] }>()
 
-function measure() {
-  const sizes = Object.fromEntries(
-    [...elements].map(([id, element]) => [
-      id,
-      { width: element.offsetWidth, height: element.offsetHeight },
-    ]),
-  )
-  if (JSON.stringify(sizes) !== JSON.stringify(measured.value)) measured.value = sizes
+const canvas = ref<HTMLElement>()
+const zoom = ref(1)
+const scale = ref(1)
+
+const NODE_W = computed(() => 220 * scale.value)
+const NODE_H = computed(() => 164 * scale.value)
+const GAP = computed(() => 28 * scale.value)
+const PADDING = computed(() => 20 * scale.value)
+
+function openDetail(device: DeviceOverview) {
+  emit('detail', device.instance_id)
 }
-function setElement(id: number, element: HTMLElement | null) {
-  const previous = elements.get(id)
-  if (previous === element) return
-  if (previous) observer?.unobserve(previous)
-  if (element) {
-    elements.set(id, element)
-    observer?.observe(element)
-  } else elements.delete(id)
-}
-onMounted(() => {
-  observer = new ResizeObserver(measure)
-  elements.forEach((element) => observer!.observe(element))
-  measure()
-})
-onBeforeUnmount(() => observer?.disconnect())
-const layout = computed(() =>
+
+const layoutKey = computed(() =>
   JSON.stringify([
-    props.devices.map((d) => [d.instance_id, d.kind, d.attachments.length]),
+    props.devices.map((d) => d.instance_id),
     props.relations,
+    NODE_W.value,
+    NODE_H.value,
+    GAP.value,
+    PADDING.value,
   ]),
 )
-const size = (id: number, count: number) =>
-  measured.value[id] ?? {
-    width: 260 * scale.value,
-    height: ((density.value === 'detail' ? 200 : 125) + count * 55) * scale.value,
-  }
+
 const positions = computed(() => {
-  const [items, edges] = JSON.parse(layout.value) as [
-    Array<[number, string, number]>,
-    DeviceRelation[],
-  ]
-  const result: Record<number, { x: number; y: number }> = {}
-  if (!items.length) return result
-  const gap = 45 * scale.value
-  const padding = 24 * scale.value
-  if (!edges.length) {
-    let y = padding
-    for (let offset = 0; offset < items.length; offset += 3) {
-      const row = items.slice(offset, offset + 3)
-      let x = padding
-      row.forEach(([id, , count]) => {
-        result[id] = { x, y }
-        x += size(id, count).width + gap
-      })
-      y += Math.max(...row.map(([id, , count]) => size(id, count).height)) + gap
-    }
-    return result
-  }
-  const levels = new Map<number, number>()
-  const queue = items.filter(([, kind]) => ['hybrid', 'inverter'].includes(kind)).map(([id]) => id)
-  if (!queue.length) queue.push(items[0][0])
-  queue.forEach((id) => levels.set(id, 0))
-  for (let i = 0; i < queue.length; i++) {
-    const current = queue[i]
-    for (const edge of edges) {
-      const next =
-        edge.source === current ? edge.target : edge.target === current ? edge.source : undefined
-      if (next !== undefined && !levels.has(next)) {
-        levels.set(next, levels.get(current)! + 1)
-        queue.push(next)
-      }
-    }
-  }
-  const columns = new Map<number, typeof items>()
-  items.forEach((item) => {
-    const level = levels.get(item[0]) ?? 0
-    columns.set(level, [...(columns.get(level) ?? []), item])
+  layoutKey.value
+  return layoutDeviceTopology(props.devices, props.relations, {
+    nodeWidth: NODE_W.value,
+    nodeHeight: NODE_H.value,
+    columnGap: GAP.value * 1.5,
+    rowGap: GAP.value * 2.5,
+    padding: PADDING.value,
   })
-  let x = padding
-  for (const [, column] of [...columns].sort(([a], [b]) => a - b)) {
-    let y = padding
-    column.forEach(([id, , count]) => {
-      result[id] = { x, y }
-      y += size(id, count).height + gap
-    })
-    x += Math.max(...column.map(([id, , count]) => size(id, count).width)) + gap * 2
+})
+
+const graphSize = computed(() => {
+  const nodeW = NODE_W.value
+  const nodeH = NODE_H.value
+  const pad = PADDING.value
+  return {
+    width:
+      Math.max(1, ...props.devices.map((d) => (positions.value[d.instance_id]?.x ?? 0) + nodeW)) +
+      pad,
+    height:
+      Math.max(1, ...props.devices.map((d) => (positions.value[d.instance_id]?.y ?? 0) + nodeH)) +
+      pad,
   }
-  return result
 })
-const graphSize = computed(() => ({
-  width:
-    Math.max(
-      1,
-      ...props.devices.map(
-        (d) =>
-          (positions.value[d.instance_id]?.x ?? 0) +
-          size(d.instance_id, d.attachments.length).width,
-      ),
-    ) +
-    24 * scale.value,
-  height:
-    Math.max(
-      1,
-      ...props.devices.map(
-        (d) =>
-          (positions.value[d.instance_id]?.y ?? 0) +
-          size(d.instance_id, d.attachments.length).height,
-      ),
-    ) +
-    24 * scale.value,
-}))
+
 function edgePath(edge: DeviceRelation) {
-  const a = positions.value[edge.source],
-    b = positions.value[edge.target]
+  const a = positions.value[edge.source]
+  const b = positions.value[edge.target]
   if (!a || !b) return ''
-  const first = props.devices.find((d) => d.instance_id === edge.source)!,
-    second = props.devices.find((d) => d.instance_id === edge.target)!
-  const as = size(first.instance_id, first.attachments.length),
-    bs = size(second.instance_id, second.attachments.length)
-  const right = a.x <= b.x
-  const sx = a.x + (right ? as.width : 0),
-    sy = a.y + as.height / 2
-  const tx = b.x + (right ? 0 : bs.width),
-    ty = b.y + bs.height / 2
-  const mid =
-    a.x === b.x ? Math.max(a.x + as.width, b.x + bs.width) + 20 * scale.value : (sx + tx) / 2
-  return `M ${sx} ${sy} H ${mid} V ${ty} H ${tx}`
+  const nodeW = NODE_W.value
+  const nodeH = NODE_H.value
+  const upward = a.y > b.y
+  const portX = (id: number, other: number, upper: boolean) => {
+    const origin = positions.value[id]
+    const peers = [
+      ...new Set(
+        props.relations.flatMap((r) =>
+          r.source === id ? [r.target] : r.target === id ? [r.source] : [],
+        ),
+      ),
+    ]
+      .filter((peer) => positions.value[peer] && positions.value[peer].y < origin.y === upper)
+      .sort((x, y) => positions.value[x].x - positions.value[y].x || x - y)
+    return origin.x + (nodeW * (peers.indexOf(other) + 1)) / (peers.length + 1)
+  }
+  const sx = portX(edge.source, edge.target, upward),
+    sy = a.y + (upward ? 0 : nodeH)
+  const tx = portX(edge.target, edge.source, !upward),
+    ty = b.y + (upward ? nodeH : 0)
+  if (a.y === b.y) {
+    const side = Math.max(a.y, b.y) + nodeH + 14 * scale.value
+    return `M ${sx} ${a.y + nodeH} V ${side} H ${tx} V ${b.y + nodeH}`
+  }
+  const mid = (sy + ty) / 2
+  const radius = Math.min(10 * scale.value, Math.abs(tx - sx) / 2, Math.abs(ty - sy) / 4)
+  if (radius < 1) return `M ${sx} ${sy} L ${tx} ${ty}`
+  const dy = upward ? -1 : 1,
+    dx = tx > sx ? 1 : -1
+  return `M ${sx} ${sy} V ${mid - dy * radius} Q ${sx} ${mid} ${sx + dx * radius} ${mid} H ${tx - dx * radius} Q ${tx} ${mid} ${tx} ${mid + dy * radius} V ${ty}`
 }
-function fitView() {
-  if (!viewport.width || !viewport.height) return
-  zoom.value = Math.min(
-    1,
-    Math.max(
-      0.1,
-      Math.min(viewport.width / graphSize.value.width, viewport.height / graphSize.value.height) *
-        0.9,
-    ),
-  )
-  pan.x = (viewport.width - graphSize.value.width * zoom.value) / 2
-  pan.y = (viewport.height - graphSize.value.height * zoom.value) / 2
-}
+
 function zoomBy(factor: number) {
-  const before = zoom.value,
-    after = Math.min(1.8, Math.max(0.1, before * factor))
-  pan.x = viewport.width / 2 - ((viewport.width / 2 - pan.x) * after) / before
-  pan.y = viewport.height / 2 - ((viewport.height / 2 - pan.y) * after) / before
-  zoom.value = after
+  zoom.value = Math.min(1.5, Math.max(0.6, zoom.value * factor))
 }
+
+const panning = ref(false)
+let panOrigin: { x: number; y: number; left: number; top: number } | null = null
+
 function startPan(event: PointerEvent) {
-  if ((event.target as HTMLElement).closest('button') || event.button !== 0) return
-  drag = { id: event.pointerId, x: event.clientX, y: event.clientY, panX: pan.x, panY: pan.y }
-  canvas.value?.setPointerCapture(event.pointerId)
+  const el = canvas.value
+  const target = event.target as HTMLElement
+  if (!el || event.button !== 0) return
+  if (target.closest('.device-topology__node')) return
+  panOrigin = { x: event.clientX, y: event.clientY, left: el.scrollLeft, top: el.scrollTop }
+  panning.value = true
+  el.setPointerCapture(event.pointerId)
 }
+
 function movePan(event: PointerEvent) {
-  if (!drag || drag.id !== event.pointerId) return
-  pan.x = drag.panX + event.clientX - drag.x
-  pan.y = drag.panY + event.clientY - drag.y
+  const el = canvas.value
+  if (!el || !panOrigin) return
+  el.scrollLeft = panOrigin.left - (event.clientX - panOrigin.x)
+  el.scrollTop = panOrigin.top - (event.clientY - panOrigin.y)
 }
-function stopPan() {
-  drag = null
+
+function endPan(event: PointerEvent) {
+  if (!panOrigin) return
+  panOrigin = null
+  panning.value = false
+  if (canvas.value?.hasPointerCapture(event.pointerId)) {
+    canvas.value.releasePointerCapture(event.pointerId)
+  }
 }
-useResizeObserver(canvas, ([entry]) => {
-  viewport.width = entry.contentRect.width
-  viewport.height = entry.contentRect.height
+
+/** Wheel over blank canvas zooms; over a card it keeps native scrolling. */
+function wheelZoom(event: WheelEvent) {
+  if ((event.target as HTMLElement).closest('.device-topology__node')) return
+  event.preventDefault()
+  zoomBy(Math.exp(-event.deltaY * 0.002))
+}
+
+function zoomToFit() {
+  const el = canvas.value
+  if (!el) return
+  const margin = 40 * scale.value
+  const fit = Math.min(
+    (el.clientWidth - margin) / graphSize.value.width,
+    (el.clientHeight - margin) / graphSize.value.height,
+  )
+  zoom.value = Math.min(1.5, Math.max(0.6, fit))
+}
+
+function moveHighlight(event: PointerEvent) {
+  const card = event.currentTarget as HTMLElement
+  const bounds = card.getBoundingClientRect()
+  card.style.setProperty('--highlight-x', `${(event.clientX - bounds.left) / zoom.value}px`)
+  card.style.setProperty('--highlight-y', `${(event.clientY - bounds.top) / zoom.value}px`)
+}
+
+function clearHighlight(event: PointerEvent) {
+  const card = event.currentTarget as HTMLElement
+  card.style.removeProperty('--highlight-x')
+  card.style.removeProperty('--highlight-y')
+}
+
+useResizeObserver(canvas, () => {
   scale.value = parseFloat(getComputedStyle(document.documentElement).fontSize) / 100
-  fitView()
 })
+
+function scrollCanvasToBottom() {
+  const el = canvas.value
+  if (!el) return
+  el.scrollTop = el.scrollHeight
+  el.scrollLeft = Math.max(0, (el.scrollWidth - el.clientWidth) / 2)
+}
+
 watch(
-  () => `${layout.value}:${density.value}:${graphSize.value.width}:${graphSize.value.height}`,
+  () => layoutKey.value,
   async () => {
     await nextTick()
-    fitView()
+    scrollCanvasToBottom()
   },
+  { flush: 'post' },
 )
+
+onMounted(() => {
+  void nextTick().then(scrollCanvasToBottom)
+})
 </script>
 
 <style scoped lang="scss">
 .device-topology {
+  position: relative;
   display: flex;
   flex-direction: column;
   min-height: 0;
   height: 100%;
-  &__toolbar {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.12rem;
-    padding: 0.16rem 0.2rem;
-    border-bottom: 0.01rem solid var(--vt-border-color-soft);
-    strong {
-      display: block;
-      font-size: var(--vt-font-size-base);
-    }
-    span {
-      font-size: var(--vt-font-size-xs);
-      color: var(--vt-text-secondary);
+
+  .device-topology__canvas {
+    flex: 1;
+    min-height: 3.2rem;
+    position: relative;
+    overflow: auto;
+    background-image:
+      radial-gradient(
+        ellipse at 20% 15%,
+        color-mix(in srgb, var(--vt-color-chart-pv) 7%, transparent),
+        transparent 60%
+      ),
+      radial-gradient(
+        ellipse at 85% 85%,
+        color-mix(in srgb, var(--vt-color-accent) 6%, transparent),
+        transparent 55%
+      ),
+      radial-gradient(var(--vt-border-color) 1px, transparent 1px);
+    background-size:
+      100% 100%,
+      100% 100%,
+      18px 18px;
+    cursor: grab;
+    touch-action: none;
+
+    &.is-panning {
+      cursor: grabbing;
+      user-select: none;
     }
   }
-  &__controls {
+
+  .device-topology__zoom {
+    position: absolute;
+    top: 0.12rem;
+    right: 0.12rem;
+    z-index: 2;
     display: flex;
-    align-items: center;
-    flex-wrap: wrap;
     gap: 0.08rem;
+
     .el-button + .el-button {
       margin: 0;
     }
   }
-  &__canvas {
-    flex: 1;
-    min-height: 3.8rem;
-    position: relative;
-    overflow: hidden;
-    touch-action: none;
-    background-image: radial-gradient(var(--vt-border-color) 1px, transparent 1px);
-    background-size: 20px 20px;
-  }
-  &__stage {
+
+  .device-topology__legend {
     position: absolute;
-    inset: 0 auto auto 0;
-    transform-origin: 0 0;
+    top: 0.12rem;
+    left: 0.12rem;
+    z-index: 2;
+    display: flex;
+    gap: 0.14rem;
+    margin: 0;
+    padding: 0.06rem 0.1rem;
+    list-style: none;
+    border: 0.01rem solid var(--vt-border-color-soft);
+    border-radius: var(--vt-radius-sm);
+    background: color-mix(in srgb, var(--vt-bg-page) 85%, transparent);
+    color: var(--vt-text-secondary);
+    font-size: var(--vt-font-size-xs);
+
+    li {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.05rem;
+    }
   }
-  &__edges {
+
+  .device-topology__legend i,
+  .device-topology__status i {
+    width: 0.07rem;
+    height: 0.07rem;
+    border-radius: 50%;
+    background: currentColor;
+  }
+
+  .device-topology__legend .is-connected i {
+    color: var(--vt-color-success);
+  }
+  .device-topology__legend .is-disconnected i {
+    color: var(--vt-color-danger);
+  }
+  .device-topology__legend .is-partial i,
+  .device-topology__status.is-partial i {
+    color: var(--vt-color-warning);
+    background: currentColor;
+  }
+
+  .device-topology__stage {
+    position: relative;
+    margin: 0.56rem auto 0.2rem;
+  }
+
+  .device-topology__edges {
     position: absolute;
     inset: 0;
     pointer-events: none;
+
     path {
       fill: none;
       stroke: var(--vt-text-secondary);
-      stroke-width: 1.5;
-      &.is-selected {
-        stroke: var(--vt-color-primary);
-      }
+      stroke-width: 1.25;
     }
   }
-  &__node {
+
+  .device-topology__node {
     position: absolute;
-    width: 2.6rem;
-    padding: 0.16rem;
-    background: var(--vt-bg-page);
+    box-sizing: border-box;
+    width: 2.2rem;
+    min-height: 1.64rem;
+    display: flex;
+    flex-direction: column;
+    padding: 0.1rem 0.12rem;
+    background: linear-gradient(
+      145deg,
+      color-mix(in srgb, var(--vt-color-chart-pv) 24%, var(--vt-bg-page)),
+      color-mix(in srgb, var(--vt-color-chart-ess) 16%, var(--vt-bg-page))
+    );
+    box-shadow: 0 0.03rem 0.12rem color-mix(in srgb, var(--vt-bg-body) 20%, transparent);
     border: 0.01rem solid var(--vt-border-color-strong);
-    border-radius: var(--vt-radius-md);
+    border-radius: var(--vt-radius-sm);
     color: var(--vt-text-primary);
-    text-align: left;
     font-family: var(--vt-font-family-base);
-    cursor: pointer;
-    &.is-selected {
-      border-color: var(--vt-color-primary);
+    transition:
+      border-color 180ms ease,
+      box-shadow 180ms ease;
+
+    &::before {
+      content: '';
+      position: absolute;
+      inset: 0;
+      border-radius: inherit;
+      pointer-events: none;
+      opacity: 0;
+      background: radial-gradient(
+        1.8rem circle at var(--highlight-x, 50%) var(--highlight-y, 50%),
+        color-mix(in srgb, var(--vt-color-chart-pv) 16%, transparent),
+        transparent 75%
+      );
+      transition: opacity 180ms ease;
     }
+
+    &.is-clickable:hover,
+    &.is-clickable:focus-visible {
+      border-color: color-mix(in srgb, var(--vt-color-chart-pv) 65%, var(--vt-border-color));
+      box-shadow: 0 0.05rem 0.18rem color-mix(in srgb, var(--vt-bg-body) 32%, transparent);
+      &::before {
+        opacity: 1;
+      }
+
+      .device-topology__title strong,
+      .device-topology__metrics strong {
+        color: var(--vt-color-chart-pv);
+      }
+
+      .device-topology__title span,
+      .device-topology__updated {
+        color: var(--vt-text-primary);
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      &,
+      &::before,
+      .device-topology__title strong,
+      .device-topology__title span,
+      .device-topology__metrics strong,
+      .device-topology__updated {
+        transition: none;
+      }
+    }
+
+    &::after {
+      content: '';
+      position: absolute;
+      top: -0.01rem;
+      left: -0.01rem;
+      right: -0.01rem;
+      height: 0.03rem;
+      border-radius: var(--vt-radius-sm) var(--vt-radius-sm) 0 0;
+      background: var(--vt-text-secondary);
+      opacity: 0.6;
+    }
+
+    &.is-partial::after {
+      background: var(--vt-color-warning);
+      opacity: 1;
+    }
+
+    &.is-connected::after {
+      background: var(--vt-color-success);
+      opacity: 1;
+    }
+
+    &.is-disconnected {
+      border-color: color-mix(in srgb, var(--vt-color-danger) 55%, var(--vt-border-color-strong));
+      background: linear-gradient(
+        145deg,
+        color-mix(in srgb, var(--vt-color-danger) 14%, var(--vt-bg-page)),
+        color-mix(in srgb, var(--vt-color-chart-ess) 10%, var(--vt-bg-page))
+      );
+
+      &::after {
+        background: var(--vt-color-danger);
+        opacity: 1;
+      }
+    }
+
     &.is-muted {
       opacity: 0.35;
     }
+
+    &.is-clickable {
+      cursor: pointer;
+    }
+
+    &:focus-visible {
+      outline: 2px solid var(--vt-color-accent);
+      outline-offset: 3px;
+    }
   }
-  &__identity {
+
+  .device-topology__head {
     display: flex;
     align-items: center;
     gap: 0.1rem;
-    > div {
-      min-width: 0;
-    }
-    strong {
-      display: block;
-      overflow-wrap: anywhere;
-      font-size: var(--vt-font-size-base);
-    }
-    span {
-      color: var(--vt-text-secondary);
-      font-size: var(--vt-font-size-xs);
+
+    :deep(.device-glyph) {
+      box-sizing: border-box;
+      width: 0.5rem;
+      height: 0.5rem;
+      padding: 0.03rem;
     }
   }
-  &__metrics {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 0.12rem;
-    margin-top: 0.16rem;
+
+  .device-topology__title {
+    min-width: 0;
+    flex: 1;
+
+    strong,
     span {
-      display: block;
-      color: var(--vt-text-secondary);
-      font-size: var(--vt-font-size-xs);
+      transition: color 180ms ease;
     }
+
     strong {
       display: block;
-      margin-top: 0.06rem;
-      font-size: var(--vt-font-size-lg);
-      font-variant-numeric: tabular-nums;
+      font-size: 0.15rem;
+      font-weight: 600;
+      line-height: 1.25;
       overflow-wrap: anywhere;
     }
-    small {
-      font-size: var(--vt-font-size-xs);
-      font-weight: 400;
+
+    span {
+      display: block;
+      margin-top: 0.03rem;
+      color: var(--vt-text-secondary);
+      font-size: 0.12rem;
+      line-height: 1.2;
     }
   }
-  &__quality {
-    display: flex;
+
+  .device-topology__metrics {
+    margin: 0.06rem 0 0;
+    padding: 0;
+    list-style: none;
+
+    li {
+      display: flex;
+      justify-content: space-between;
+      gap: 0.06rem;
+      font-size: 0.12rem;
+      line-height: 1.35;
+
+      span {
+        color: var(--vt-text-secondary);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      strong {
+        flex-shrink: 0;
+        font-size: 0.16rem;
+        font-weight: 600;
+        line-height: 1.25;
+        font-variant-numeric: tabular-nums;
+        transition: color 180ms ease;
+      }
+
+      small {
+        margin-left: 0.03rem;
+        color: var(--vt-text-secondary);
+        font-size: 0.11rem;
+        font-weight: 400;
+      }
+    }
+  }
+
+  .device-topology__metrics-empty {
+    color: var(--vt-text-secondary);
+  }
+
+  .device-topology__status {
+    flex-shrink: 0;
+    display: inline-flex;
     align-items: center;
     gap: 0.05rem;
-    font-size: var(--vt-font-size-xs);
+    margin-left: auto;
+    font-size: 0.12rem;
     color: var(--vt-text-secondary);
-    margin-top: 0.12rem;
-    > span {
-      width: 0.05rem;
-      height: 0.05rem;
-      border-radius: 50%;
-      background: currentColor;
-    }
-    &--online {
+    &.is-connected {
       color: var(--vt-color-success);
     }
-    &--offline {
-      color: var(--vt-text-secondary);
+    &.is-disconnected {
+      color: var(--vt-color-danger);
+      font-weight: 600;
     }
-    &--disconnected {
+  }
+  .device-topology__footer {
+    display: flex;
+    align-items: center;
+    gap: 0.08rem;
+    margin-top: auto;
+    padding-top: 0.06rem;
+    border-top: 0.01rem dashed var(--vt-border-color-soft);
+  }
+
+  .device-topology__updated {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.05rem;
+    min-width: 0;
+    color: var(--vt-text-secondary);
+    font-size: 0.12rem;
+    line-height: 1.2;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    transition: color 180ms ease;
+
+    &.is-stale {
       color: var(--vt-color-warning);
     }
-  }
-  &__attachments {
-    margin-top: 0.12rem;
-    border-top: 0.01rem solid var(--vt-border-color-soft);
-    padding-top: 0.1rem;
-    font-size: var(--vt-font-size-xs);
-    > div {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 0.05rem;
-      align-items: center;
-      padding: 0.04rem 0;
+
+    em {
+      padding: 0 0.04rem;
+      border-radius: var(--vt-radius-sm);
+      background: color-mix(in srgb, var(--vt-color-warning) 16%, transparent);
+      font-style: normal;
+      font-size: 0.11rem;
     }
-    .el-icon {
-      color: var(--vt-color-chart-pv);
-    }
-    .is-unverified {
-      color: var(--vt-text-secondary);
-    }
-    small {
-      font-size: inherit;
-    }
-  }
-  footer {
-    display: flex;
-    justify-content: space-between;
-    flex-wrap: wrap;
-    gap: 0.08rem;
-    padding: 0.12rem 0.2rem;
-    border-top: 0.01rem solid var(--vt-border-color-soft);
-    font-size: var(--vt-font-size-xs);
-    color: var(--vt-text-secondary);
   }
 }
 </style>

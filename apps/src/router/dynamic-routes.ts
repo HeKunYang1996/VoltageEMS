@@ -25,15 +25,31 @@ export const dynamicRoutes: RouteItem[] = [
   {
     path: '/devices',
     name: 'devices',
-    component: () => import('@/views/Devices/index.vue'),
+    component: () => import('@/views/Devices/DeviceRoute.vue'),
     meta: {
       isSubMenu: false,
       activeNav: '/devices',
       icon: devicesIcon,
-      title: 'Device Center',
+      title: 'Device',
       roles: ['Admin', 'Viewer', 'Engineer'],
     },
     children: [
+      {
+        path: '',
+        name: 'devicesOverview',
+        component: () => import('@/views/Devices/index.vue'),
+        meta: { activeNav: '/devices', roles: ['Admin', 'Viewer', 'Engineer'] },
+      },
+      {
+        path: 'detail/:instanceId',
+        name: 'deviceDetail',
+        component: () => import('@/views/Devices/Detail.vue'),
+        meta: {
+          activeNav: '/devices',
+          title: 'Device details',
+          roles: ['Admin', 'Viewer', 'Engineer'],
+        },
+      },
       {
         path: ':legacy(.*)*',
         name: 'devicesLegacy',
@@ -136,7 +152,7 @@ export const dynamicRoutes: RouteItem[] = [
         name: 'statisticsCurves',
         component: () => import('@/views/Statistics/Curves.vue'),
         meta: {
-          title: 'Curves',
+          title: 'History analysis',
           activeNav: '/statistics/curves',
           roles: ['Admin', 'Viewer', 'Engineer'],
         },
@@ -146,24 +162,15 @@ export const dynamicRoutes: RouteItem[] = [
   {
     path: '/setting',
     name: 'setting',
+    redirect: '/setting/userManagement',
     meta: {
       isSubMenu: true,
       activeNav: '/setting',
       icon: settingIcon,
       title: 'Setting',
-      roles: ['Admin', 'Engineer'],
+      roles: ['Admin'],
     },
     children: [
-      {
-        path: 'systemSetting',
-        name: 'systemSetting',
-        component: () => import('@/views/Setting/SystemSetting/index.vue'),
-        meta: {
-          title: 'System Setting',
-          activeNav: '/setting/systemSetting',
-          roles: ['Admin', 'Engineer'],
-        },
-      },
       {
         path: 'userManagement',
         name: 'userManagement',
