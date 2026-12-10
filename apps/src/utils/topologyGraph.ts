@@ -16,6 +16,12 @@ export function isTopologyLoadProduct(productName: string | undefined): productN
   return Boolean(productName && loadProductSet.has(productName))
 }
 
+const meterProductSet = new Set(['Meter', 'Single_Phase_Meter', 'Three_Phase_Meter'])
+
+export function isTopologyMeterProduct(productName: string | undefined): boolean {
+  return Boolean(productName && meterProductSet.has(productName))
+}
+
 type TopologyGraphNode = { id: string; data: TopologyNodeData }
 
 /** 从无向边构建邻接表（与 getEquipmentGroups 相同语义）。 */
@@ -49,7 +55,7 @@ export function resolveMeterLoadNodeIds(
   const neighbours = buildTopologyNeighbours(nodes, edges)
 
   return nodes
-    .filter((node) => node.data.productName === 'Meter')
+    .filter((node) => isTopologyMeterProduct(node.data.productName))
     .filter((meter) => {
       for (const neighbourId of neighbours.get(meter.id) ?? []) {
         const neighbour = nodeById.get(neighbourId)

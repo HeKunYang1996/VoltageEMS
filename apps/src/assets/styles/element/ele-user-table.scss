@@ -1,0 +1,47 @@
+// User identity is a deliberate two-line row; other tables retain normal density.
+.el-table.vt-user-table .el-table__body-wrapper tbody {
+  --vt-table-row-height: var(--vt-user-table-row-height);
+  --vt-table-cell-padding-y: var(--vt-user-table-cell-padding-y);
+  --vt-table-cell-inner-height: var(--vt-user-cell-height);
+}
+.vt-user-cell {
+  display: flex;
+  align-items: center;
+  gap: var(--vt-user-cell-gap);
+  height: var(--vt-user-cell-height);
+  min-width: 0;
+  &__avatar {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: var(--vt-user-avatar-size);
+    height: var(--vt-user-avatar-size);
+    border-radius: 50%;
+    background: var(--vt-chrome-avatar-bg);
+    color: var(--vt-color-accent);
+    font-size: var(--vt-user-avatar-font-size);
+    line-height: 1;
+  }
+  &__text {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    justify-content: center;
+    min-width: 0;
+  }
+  &__name,
+  &__email {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    line-height: var(--vt-user-text-line-height);
+  }
+  &__name {
+    font-size: var(--vt-user-name-font-size);
+    color: var(--vt-text-primary);
+  }
+  &__email {
+    font-size: var(--vt-user-email-font-size);
+    color: var(--vt-text-secondary);
+  }
+}

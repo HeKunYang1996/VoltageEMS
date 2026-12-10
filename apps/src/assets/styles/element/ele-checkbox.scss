@@ -20,7 +20,7 @@
   // ---- Base ----
   display: inline-flex;
   align-items: center;
-  height: 0.32rem;
+  height: 32px;
   margin-right: var(--vt-space-4);
   margin-bottom: var(--vt-space-2);
   cursor: pointer;
@@ -34,14 +34,14 @@
   // ---- Size variants ----
   // &.el-checkbox--large {
   //   .el-checkbox__inner {
-  //     width: 0.18rem;
-  //     height: 0.18rem;
+  //     width: 18px;
+  //     height: 18px;
 
   //     &::after {
-  //       top: 0.02rem;
-  //       left: 0.06rem;
-  //       width: 0.05rem;
-  //       height: 0.09rem;
+  //       top: 2px;
+  //       left: 6px;
+  //       width: 5px;
+  //       height: 9px;
   //     }
   //   }
 
@@ -53,19 +53,19 @@
 
   // &.el-checkbox--small {
   //   .el-checkbox__inner {
-  //     width: 0.14rem;
-  //     height: 0.14rem;
+  //     width: 14px;
+  //     height: 14px;
 
   //     &::after {
-  //       top: 0.01rem;
-  //       left: 0.04rem;
-  //       width: 0.03rem;
-  //       height: 0.06rem;
+  //       top: 1px;
+  //       left: 4px;
+  //       width: 3px;
+  //       height: 6px;
   //     }
   //   }
 
   //   .el-checkbox__label {
-  //     padding-left: 0.06rem;
+  //     padding-left: 6px;
   //     font-size: var(--vt-font-size-sm);
   //   }
   // }
@@ -91,8 +91,6 @@
   }
 }
 
-
-
 // // ---- Input states ----
 // .el-checkbox__input.is-checked {
 //   .el-checkbox__inner {
@@ -100,7 +98,7 @@
 //     border-color: var(--vt-color-primary);
 
 //     &::after {
-//       border-color: #fff;
+//       border-color: var(--vt-text-primary);
 //       transform: rotate(45deg) scale(1);
 //     }
 //   }
@@ -116,11 +114,11 @@
 //     border-color: var(--vt-color-primary);
 
 //     &::after {
-//       width: 0.08rem;
-//       height: 0.02rem;
+//       width: 8px;
+//       height: 2px;
 //       top: 50%;
 //       left: 50%;
-//       background-color: #fff;
+//       background-color: var(--vt-text-primary);
 //       border: none;
 //       transform: translate(-50%, -50%) scale(1);
 //     }
@@ -153,17 +151,17 @@
 
 // .el-checkbox__input.is-focus .el-checkbox__inner {
 //   border-color: var(--vt-color-primary);
-//   box-shadow: 0 0 0 0.02rem rgba(255, 105, 0, 0.2);
+//   box-shadow: 0 0 0 2px rgba(255, 105, 0, 0.2);
 // }
 
 // // ---- Inner (checkbox square) ----
 // .el-checkbox__inner {
 //   position: relative;
 //   display: inline-block;
-//   width: 0.16rem;
-//   height: 0.16rem;
+//   width: 16px;
+//   height: 16px;
 //   background-color: transparent;
-//   border: 0.01rem solid var(--vt-border-color);
+//   border: 1px solid var(--vt-border-color);
 //   border-radius: var(--vt-radius-sm);
 //   box-sizing: border-box;
 //   transition: all var(--vt-transition-base);
@@ -171,11 +169,11 @@
 //   &::after {
 //     content: '';
 //     position: absolute;
-//     top: 0.02rem;
-//     left: 0.05rem;
-//     width: 0.04rem;
-//     height: 0.08rem;
-//     border: 0.02rem solid transparent;
+//     top: 2px;
+//     left: 5px;
+//     width: 4px;
+//     height: 8px;
+//     border: 2px solid transparent;
 //     border-top: 0;
 //     border-left: 0;
 //     transform: rotate(45deg) scale(0);
@@ -213,7 +211,7 @@
 //   display: inline-block;
 
 //   &:first-child .el-checkbox-button__inner {
-//     border-left: 0.01rem solid var(--vt-border-color);
+//     border-left: 1px solid var(--vt-border-color);
 //     border-radius: var(--vt-radius-sm) 0 0 var(--vt-radius-sm);
 //   }
 
@@ -223,10 +221,10 @@
 
 //   // ---- States ----
 //   &.is-checked .el-checkbox-button__inner {
-//     color: #fff;
+//     color: var(--vt-text-primary);
 //     background-color: var(--vt-color-primary);
 //     border-color: var(--vt-color-primary);
-//     box-shadow: -0.01rem 0 0 0 var(--vt-color-primary);
+//     box-shadow: -1px 0 0 0 var(--vt-color-primary);
 //   }
 
 //   &.is-disabled .el-checkbox-button__inner {
@@ -239,7 +237,7 @@
 //   }
 
 //   &.is-disabled.is-checked .el-checkbox-button__inner {
-//     box-shadow: -0.01rem 0 0 0 var(--vt-border-color);
+//     box-shadow: -1px 0 0 0 var(--vt-border-color);
 //   }
 // }
 
@@ -258,7 +256,7 @@
 //   user-select: none;
 //   cursor: pointer;
 //   background: transparent;
-//   border: 0.01rem solid var(--vt-border-color);
+//   border: 1px solid var(--vt-border-color);
 //   border-left: 0;
 //   border-radius: 0;
 //   box-sizing: border-box;
@@ -272,7 +270,7 @@
 
 //   &[aria-describedby]:not([aria-describedby='']) {
 //     border-color: var(--vt-color-primary);
-//     box-shadow: 0 0 0 0.02rem rgba(255, 105, 0, 0.2);
+//     box-shadow: 0 0 0 2px rgba(255, 105, 0, 0.2);
 //   }
 // }
 
@@ -291,6 +289,6 @@
 //   border-radius: var(--vt-radius-sm);
 
 //   .el-checkbox-button:not(:first-child) {
-//     margin-left: -0.01rem;
+//     margin-left: -1px;
 //   }
 // }

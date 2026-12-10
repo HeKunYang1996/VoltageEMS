@@ -21,7 +21,12 @@ describe('api/channelsManagement.ts', () => {
     await getPointsTables(3, 'T')
     await getAllChannels()
 
-    expect(Request.get).toHaveBeenNthCalledWith(1, '/comApi/api/channels/3/points', { type: 'T' }, undefined)
+    expect(Request.get).toHaveBeenNthCalledWith(
+      1,
+      '/comApi/api/channels/3/points',
+      { type: 'T' },
+      undefined,
+    )
     expect(Request.get).toHaveBeenNthCalledWith(2, '/comApi/api/channels/list')
   })
 })

@@ -1,0 +1,683 @@
+.statistics-page {
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  color: var(--vt-text-primary);
+  font-family: var(--vt-font-family-base);
+  h1,
+  h2,
+  h3,
+  p,
+  dl,
+  dd {
+    margin: 0;
+  }
+  h1 {
+    font-size: 24px;
+    font-weight: 600;
+  }
+  h2 {
+    font-size: 14px;
+    font-weight: 400;
+    line-height: 21px;
+  }
+  p {
+    font-size: 12px;
+    line-height: 16.8px;
+    color: var(--vt-text-secondary);
+  }
+  button {
+    font: inherit;
+  }
+  button:focus-visible,
+  a:focus-visible {
+    outline: 2px solid var(--vt-color-accent);
+    outline-offset: 2px;
+  }
+  &__body {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    padding-right: 4px;
+    > * {
+      flex-shrink: 0;
+    }
+  }
+  &__range {
+    font-size: 12px;
+    color: var(--vt-text-secondary);
+  }
+  // Figma: the KPI container is a plain fill (rgba(84,98,140,.2)) with no outer
+  // stroke — the visible lines come from each card's own 1px border.
+  &__summary {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    border: none;
+    border-image: none;
+    background: var(--vt-bg-input);
+    backdrop-filter: none;
+  }
+  // Figma VT/Statistics/KPI (#60:1741): 328x134, padding 20px 20px 0, gap 12px,
+  // 1px stroke rgba(255,255,255,.1) on all four sides.
+  &__metric {
+    min-width: 0;
+    min-height: 134px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 20px 20px 0;
+    border: 1px solid var(--vt-border-color-soft);
+    // Icon + label row: 18px icon, 8px gap, 13px/18.2 label in #A6B6D2.
+    > header {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      color: var(--vt-text-secondary);
+      font-size: 13px;
+      line-height: 18.2px;
+      > .el-icon {
+        width: 18px;
+        height: 18px;
+        font-size: 18px;
+        color: var(--metric-color);
+        flex-shrink: 0;
+      }
+    }
+    // Change row: value 4px gap, 12px caption.
+    > p {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 12px;
+      line-height: 16.8px;
+      color: var(--vt-text-secondary);
+    }
+  }
+  // Figma: value 32px/700/36 with a baseline-aligned 12px "kWh" 8px away.
+  &__value {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 8px;
+    font-size: 32px;
+    font-weight: 700;
+    line-height: 1.125;
+    font-variant-numeric: tabular-nums;
+    small {
+      font-size: 12px;
+      line-height: 16.8px;
+      color: var(--vt-text-secondary);
+      font-weight: 400;
+    }
+  }
+  &__badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 12px;
+    line-height: 16.8px;
+    font-weight: 400;
+    color: var(--vt-color-success);
+    &.is-partial {
+      color: var(--vt-color-warning);
+    }
+  }
+  // Figma EL-ba56354b: panel is column with padding 18px 20px and gap 8px,
+  // so the header-to-content spacing comes from the gap, not extra margins.
+  &__panel {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 18px 20px;
+  }
+  &__panel-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    // Match the title mark used by the other module cards.
+    h2 {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 18px;
+      font-weight: 400;
+      line-height: 25.2px;
+      color: var(--vt-text-primary);
+      &::before {
+        content: '';
+        width: 20px;
+        height: 20px;
+        flex-shrink: 0;
+        background: url('@/assets/images/home-topology/module-title.svg') center / contain no-repeat;
+      }
+    }
+  }
+  &__chart {
+    height: 310px;
+    min-height: 250px;
+  }
+  &__segments {
+    display: inline-flex;
+    border-bottom: 1px solid var(--vt-border-color);
+    // Sits beside the panel title, leaving the top-right corner to the chart toolbox.
+    &--title {
+      margin-right: auto;
+      margin-left: 8px;
+    }
+    button {
+      cursor: pointer;
+      border: 0;
+      border-bottom: 2px solid transparent;
+      padding: 7px 11px;
+      color: var(--vt-text-secondary);
+      font-size: 13px;
+      background: transparent;
+      &:hover {
+        color: white;
+      }
+      &.is-active {
+        border-bottom-color: var(--vt-color-primary);
+        color: white;
+      }
+    }
+  }
+  &__table-wrap {
+    max-height: 315px;
+    min-height: 160px;
+    overflow: auto;
+    margin: 0 -20px;
+    border-top: 1px solid var(--vt-border-color);
+    table {
+      border-collapse: collapse;
+      width: 100%;
+      min-width: 750px;
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+      text-align: left;
+    }
+    th,
+    td {
+      padding: 10px 16px;
+      border-bottom: 1px solid rgba(148, 166, 197, 0.14);
+      vertical-align: middle;
+    }
+    thead {
+      position: sticky;
+      top: 0;
+      background: var(--vt-bg-panel);
+      color: var(--vt-text-secondary);
+      z-index: 1;
+    }
+    th {
+      font-weight: 400;
+      white-space: nowrap;
+    }
+    td small {
+      display: block;
+      color: var(--vt-color-warning);
+      font-size: 12px;
+      line-height: 16.8px;
+      margin-top: 3px;
+    }
+    tbody tr:hover {
+      background: rgba(255, 255, 255, 0.035);
+    }
+    .is-number {
+      text-align: right;
+    }
+  }
+  &__empty {
+    padding: 70px 20px;
+    text-align: center;
+    h2 {
+      margin-bottom: 12px;
+    }
+  }
+  &__analysis {
+    display: grid;
+    grid-template-columns: minmax(240px, 0.8fr) minmax(0, 3fr);
+    gap: 16px;
+    align-items: start;
+  }
+  &__point-picker {
+    padding: 18px;
+    h2 {
+      margin-bottom: 8px;
+    }
+  }
+  &__point {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 12px 0;
+    border-bottom: 1px solid rgba(148, 166, 197, 0.14);
+    color: var(--vt-text-regular);
+    font-size: 13px;
+    cursor: pointer;
+    &:last-child {
+      border-bottom: 0;
+    }
+    &.is-disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+    input {
+      margin: 2px 0 0;
+      accent-color: var(--vt-color-primary);
+      flex-shrink: 0;
+    }
+    strong {
+      display: block;
+      font-weight: 400;
+    }
+    small {
+      display: block;
+      margin-top: 4px;
+      color: var(--vt-text-secondary);
+      font-size: 12px;
+    }
+  }
+  &__analysis-main {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    min-width: 0;
+  }
+  &__analysis-chart {
+    height: 365px;
+    min-height: 285px;
+    margin-top: 14px;
+  }
+
+  &__feedback {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    color: var(--vt-color-warning);
+    font-size: 13px;
+  }
+
+  &__chart-empty {
+    display: grid;
+    place-items: center;
+    color: var(--vt-text-secondary);
+    font-size: 13px;
+  }
+
+  &__small-empty {
+    min-height: 225px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    color: var(--vt-text-secondary);
+    font-size: 13px;
+    text-align: center;
+  }
+  &__battery-select {
+    width: 160px;
+    min-width: 130px;
+  }
+
+  &__metric-select {
+    width: 100%;
+    margin-top: 10px;
+  }
+
+  &__selection-actions {
+    display: flex;
+    justify-content: space-between;
+    margin: 6px 0;
+  }
+
+  &__point-picker {
+    max-height: 650px;
+    overflow-y: auto;
+  }
+
+  // Every row: trend or detail on the left, its summary on the right.
+  &__row {
+    display: grid;
+    grid-template-columns: minmax(0, 2fr) minmax(300px, 1fr);
+    gap: 16px;
+    align-items: stretch;
+    // Figma panel = padding 18*2 + header 28 + gap 8 + chart 310 = 382px.
+    > .statistics-page__panel {
+      min-height: 382px;
+    }
+  }
+  &__indicators {
+    min-height: 250px;
+    height: 310px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  &__mix-center {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    color: var(--vt-text-secondary);
+    font-size: 12px;
+    strong {
+      color: var(--vt-color-chart-pv);
+      font-size: 18px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      line-height: 1;
+      small {
+        margin-left: 2px;
+        font-size: 0.6em;
+        font-weight: 400;
+      }
+    }
+  }
+  &__soc-bands {
+    display: flex;
+    flex-direction: column;
+    flex-shrink: 0;
+    gap: 6px;
+    padding: 8px 12px;
+    border: 1px solid var(--vt-border-color-soft);
+    border-radius: 4px;
+    background: var(--vt-bg-muted);
+    &.statistics-page__chart-empty {
+      min-height: 100px;
+    }
+    ul {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 8px;
+      margin: 0;
+      padding: 0;
+      list-style: none;
+    }
+    li {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+      color: var(--vt-text-secondary);
+      font-size: 12px;
+      > span {
+        display: flex;
+        align-items: center;
+        gap: 5px;
+        white-space: nowrap;
+        &::before {
+          content: '';
+          flex-shrink: 0;
+          width: 8px;
+          height: 8px;
+          border-radius: 2px;
+          background: var(--band-color);
+        }
+      }
+      small {
+        font-size: 12px;
+        font-variant-numeric: tabular-nums;
+      }
+      strong {
+        color: var(--vt-text-primary);
+        font-size: 18px;
+        font-weight: 600;
+        font-variant-numeric: tabular-nums;
+        line-height: 25.2px;
+        small {
+          margin-left: 3px;
+          color: var(--vt-text-secondary);
+          font-weight: 400;
+        }
+      }
+    }
+  }
+  &__soc-caption {
+    color: var(--vt-text-secondary);
+    font-size: 12px;
+  }
+  &__soc-track {
+    display: flex;
+    gap: 2px;
+    height: 10px;
+    > span {
+      min-width: 4px;
+      border-radius: 2px;
+    }
+  }
+  &__change {
+    color: var(--vt-text-secondary);
+    .is-up {
+      color: var(--vt-color-success);
+    }
+    .is-down {
+      color: var(--vt-color-danger);
+    }
+  }
+  &__device-ranking {
+    min-height: 0;
+    max-height: none;
+    margin: 0;
+    --vt-table-cell-padding-x: 20px;
+    --vt-table-cell-inner-height: 22px;
+    :deep(.el-table) {
+      width: 100%;
+      font-variant-numeric: tabular-nums;
+    }
+    :deep(.el-table__header th.el-table__cell) {
+      height: 48px;
+      padding: 12px 0 13px;
+    }
+    :deep(.el-table__body td.el-table__cell) {
+      height: 51px;
+      padding: 14px 0;
+    }
+    :deep(.el-progress__text) {
+      color: var(--vt-text-regular);
+      font-size: 13px !important;
+      min-width: 65px;
+    }
+    :deep(.el-progress-bar__outer) {
+      background: rgba(255, 255, 255, 0.13);
+    }
+  }
+  &__device-link {
+    color: var(--vt-text-primary);
+    text-decoration: none;
+    &:hover,
+    &:focus-visible {
+      color: var(--vt-text-primary);
+      text-decoration: underline;
+    }
+  }
+  &__ranking-note {
+    margin-top: 10px;
+  }
+}
+
+@media (max-width: 1150px) {
+  .statistics-page {
+    &__summary {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+    &__metric {
+      border-bottom: 1px solid var(--vt-border-color);
+    }
+  }
+}
+
+@media (max-width: 800px) {
+  .statistics-page {
+    &__summary {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    &__analysis {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+}
+
+@media (max-width: 900px) {
+  .statistics-page__row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+// History analysis uses the available page height; long lists scroll within their panels.
+.statistics-page--history {
+  overflow: hidden;
+  .statistics-page__segments {
+    border-bottom: 0;
+    gap: 4px;
+    button {
+      border-bottom: 0;
+      padding: 7px 16px;
+      &.is-active {
+        background: var(--vt-color-primary);
+      }
+    }
+  }
+  .statistics-page__table-wrap {
+    table {
+      font-size: 14px;
+    }
+    thead {
+      background: var(--vt-table-header-bg);
+    }
+  }
+  .statistics-page__body {
+    overflow: hidden;
+  }
+  .statistics-page__analysis {
+    flex: 1;
+    min-height: 0;
+    grid-template-columns: minmax(340px, 0.85fr) minmax(0, 3fr);
+    align-items: stretch;
+  }
+  .statistics-page__point-picker {
+    min-height: 0;
+    max-height: none;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .statistics-page__point-list {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    margin-top: 10px;
+  }
+  .statistics-page__point {
+    padding: 12px 10px;
+    gap: 8px;
+    line-height: 1.45;
+    border-left: 3px solid transparent;
+    > span {
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+    strong {
+      color: var(--vt-text-primary);
+      font-weight: 400;
+    }
+    small {
+      color: var(--vt-text-secondary);
+    }
+    input {
+      accent-color: var(--series-color);
+    }
+    &:hover {
+      background: rgba(255, 255, 255, 0.05);
+    }
+    &.is-selected {
+      background: rgba(100, 200, 255, 0.09);
+      border-left-color: var(--series-color);
+    }
+    &:focus-within {
+      outline: 1px solid var(--vt-color-accent);
+      outline-offset: -1px;
+    }
+  }
+  .statistics-page__analysis-main {
+    min-height: 0;
+    > .statistics-page__panel:first-child {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+    }
+  }
+  .statistics-page__analysis-chart {
+    flex: 1;
+    height: auto;
+    min-height: 0;
+  }
+  .statistics-page__history-readings {
+    flex: 1;
+    min-height: 0;
+    max-height: none;
+    margin-top: 14px;
+  }
+  .statistics-page__history-readings,
+  .statistics-page__summary-table-wrap {
+    margin-left: 0;
+    margin-right: 0;
+    overflow: hidden;
+    :deep(.el-table) {
+      width: 100%;
+      height: 100%;
+      font-variant-numeric: tabular-nums;
+    }
+  }
+  .statistics-page__measurement-summary {
+    flex: 0 0 35%;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    .statistics-page__table-wrap {
+      flex: 1;
+      min-height: 0;
+      max-height: none;
+    }
+    :deep(.el-table__body td.el-table__cell) {
+      height: 64px;
+      padding: 10px 0;
+    }
+    :deep(.el-table__body td.el-table__cell .cell) {
+      height: auto;
+      min-height: 0;
+      max-height: none;
+      line-height: 20px;
+      white-space: normal;
+    }
+    .statistics-page__extreme-time {
+      color: var(--vt-text-secondary);
+      white-space: nowrap;
+    }
+  }
+  .statistics-page__summary-name {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    > i {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      flex: none;
+    }
+    small {
+      display: block;
+      color: var(--vt-text-secondary);
+      margin-top: 4px;
+    }
+  }
+}

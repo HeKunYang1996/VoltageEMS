@@ -1,10 +1,26 @@
 <template>
   <div class="alarm-records vt-page-shell">
     <LoadingBg :loading="loading">
-      <!-- 琛ㄦ牸宸ュ叿锟?-->
+      <el-alert v-if="sourceError" :title="sourceError" type="error" :closable="false" show-icon />
       <div class="alarm-records__toolbar vt-toolbar">
         <div class="alarm-records__toolbar-left vt-toolbar__left" ref="toolbarLeftRef">
           <el-form :model="filters" inline class="alarm-records__toolbar-form vt-toolbar-form">
+            <el-form-item label="Device:">
+              <el-select
+                v-model="filters.channel_id"
+                filterable
+                clearable
+                placeholder="All devices"
+                :append-to="toolbarLeftRef"
+              >
+                <el-option
+                  v-for="device in deviceOptions"
+                  :key="device.id"
+                  :label="device.name"
+                  :value="device.id"
+                />
+              </el-select>
+            </el-form-item>
             <el-form-item label="Alarm Level:">
               <el-select
                 fit-input-width
@@ -18,28 +34,16 @@
                 <el-option label="Info Alarm" :value="3" />
               </el-select>
             </el-form-item>
-            <el-form-item label="Start Time:">
+            <el-form-item label="Time Range:" class="alarm-records__time-range">
               <el-date-picker
-                v-model="startTimeDisplay"
-                type="datetime"
-                placeholder="Please select start time"
+                v-model="timeRange"
+                type="datetimerange"
+                range-separator="To"
+                start-placeholder="Start time"
+                end-placeholder="End time"
                 format="YYYY-MM-DD HH:mm:ss"
-                :disabled-date="disableStartDate"
-                :disabled-time="disableStartTime"
-                @change="handleStartTimeChange"
-                :teleported="false"
-                clearable
-              />
-            </el-form-item>
-            <el-form-item label="End Time:">
-              <el-date-picker
-                v-model="endTimeDisplay"
-                type="datetime"
-                placeholder="Please select end time"
-                format="YYYY-MM-DD HH:mm:ss"
-                :disabled-date="disableEndDate"
-                :disabled-time="disableEndTime"
-                @change="handleEndTimeChange"
+                value-format="YYYY-MM-DD HH:mm:ss"
+                :default-time="defaultTime"
                 :teleported="false"
                 clearable
               />
@@ -75,6 +79,8 @@
       <!-- 琛ㄦ牸 -->
       <div class="alarm-records__table vt-table-shell">
         <el-table
+          v-table-overflow
+          height="100%"
           :data="tableData"
           class="alarm-records__table-content vt-table-content"
           table-layout="fixed"
@@ -83,11 +89,15 @@
           <el-table-column
             prop="rule_name"
             label="Rule Name"
-            min-width="160"
+            min-width="130"
             class-name="table-ellipsis"
             show-overflow-tooltip
-          />
-          <el-table-column prop="warning_level" label="Alarm Level" :min-width="160">
+          >
+            <template #default="{ row }">
+              <span class="table-ellipsis__text vt-ellipsis">{{ row.rule_name }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column prop="warning_level" label="Alarm Level" :min-width="125">
             <template #default="scope">
               <span
                 class="alarm-records__table-level-text"
@@ -100,7 +110,7 @@
           <el-table-column
             prop="device_name"
             label="Device Name"
-            min-width="180"
+            min-width="130"
             class-name="table-ellipsis"
             show-overflow-tooltip
           >
@@ -111,7 +121,7 @@
           <el-table-column
             prop="point_name"
             label="Point Name"
-            min-width="160"
+            min-width="120"
             class-name="table-ellipsis"
             show-overflow-tooltip
           >
@@ -119,30 +129,34 @@
               <span class="table-ellipsis__text vt-ellipsis">{{ row.point_name || '-' }}</span>
             </template>
           </el-table-column>
-          <el-table-column label="Trigger Value" :min-width="140">
+          <el-table-column label="Trigger Value" :min-width="105">
             <template #default="{ row }">{{ formatValue(row.trigger_value, row.unit) }}</template>
           </el-table-column>
 
           <el-table-column
             prop="triggered_at"
             label="Start Time"
-            min-width="180"
+            min-width="145"
             class-name="table-ellipsis"
             show-overflow-tooltip
           >
             <template #default="{ row }">
-              <span class="table-ellipsis__text vt-ellipsis">{{ formatDateTime(row.triggered_at) }}</span>
+              <span class="table-ellipsis__text vt-ellipsis">{{
+                formatDateTime(row.triggered_at)
+              }}</span>
             </template>
           </el-table-column>
           <el-table-column
             prop="recovered_at"
             label="End Time"
-            min-width="180"
+            min-width="145"
             class-name="table-ellipsis"
             show-overflow-tooltip
           >
             <template #default="{ row }">
-              <span class="table-ellipsis__text vt-ellipsis">{{ formatDateTime(row.recovered_at) }}</span>
+              <span class="table-ellipsis__text vt-ellipsis">{{
+                formatDateTime(row.recovered_at)
+              }}</span>
             </template>
           </el-table-column>
         </el-table>
@@ -168,7 +182,34 @@
 
 <script setup lang="ts">
 import type { HistoryAlarmData } from '@/types/alarm'
+import dayjs from 'dayjs'
 import { useTableData } from '@/composables/useTableData'
+import { computed, onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
+import { getAllInstances } from '@/api/devicesManagement'
+import { useAlarmHistorySource } from '@/composables/useAlarmHistorySource'
+const route = useRoute()
+const { listLoader, exportLoader, error: sourceError } = useAlarmHistorySource()
+const liveDevices = ref<Array<{ id: number; name: string }>>([])
+const deviceOptions = computed(() => {
+  const devices = new Map(liveDevices.value.map((device) => [device.id, device]))
+  const id = Number(route.query.instanceId)
+  if (Number.isSafeInteger(id) && id > 0 && !devices.has(id))
+    devices.set(id, { id, name: String(route.query.deviceName || `Device #${id}`) })
+  return [...devices.values()]
+})
+onMounted(async () => {
+  try {
+    const response = await getAllInstances()
+    if (response.success)
+      liveDevices.value = (response.data.list || []).map((device) => ({
+        id: device.id,
+        name: device.name,
+      }))
+  } catch {
+    /* The selected device remains available if metadata is unavailable. */
+  }
+})
 
 import alarmExportIcon from '@/assets/icons/alarm-export.svg'
 import searchIcon from '@/assets/icons/table-search.svg'
@@ -180,9 +221,7 @@ const warningLevelText = {
   3: 'Info Alarm',
 }
 
-// 鏃ユ湡閫夋嫨鍣ㄦ樉绀虹敤鐨?Date 瀵硅薄锛堜笌 filters 涓殑 Unix 鏃堕棿鎴冲垎寮€锛?
-const startTimeDisplay = ref<Date | null>(null)
-const endTimeDisplay = ref<Date | null>(null)
+const defaultTime = [new Date(2000, 0, 1, 0, 0, 0), new Date(2000, 0, 1, 23, 59, 59)]
 
 // format trigger value with unit
 const formatValue = (value: number | string | null | undefined, unit?: string | null): string => {
@@ -204,15 +243,29 @@ const {
   reloadFilters: _reloadFilters,
 } = useTableData<HistoryAlarmData>({
   listUrl: '/alarmApi/alert-events',
+  listLoader,
+  exportLoader,
   exportUrl: '/alarmApi/alert-events/export',
   enableExport: true,
   defaultPageSize: 20,
 })
 
+// Keep the displayed local time in sync with the Unix-second API filters.
+const timeRange = computed<string[] | null>({
+  get: () => {
+    if (filters.start_time == null && filters.end_time == null) return null
+    return [filters.start_time, filters.end_time].map((value) =>
+      value == null ? '' : dayjs.unix(value).format('YYYY-MM-DD HH:mm:ss'),
+    )
+  },
+  set: (value) => {
+    filters.start_time = value?.[0] ? dayjs(value[0]).unix() : null
+    filters.end_time = value?.[1] ? dayjs(value[1]).unix() : null
+  },
+})
+
 // 閲嶇疆鏃跺悓姝ユ竻绌烘棩鏈熼€夋嫨鍣ㄦ樉绀哄€?
 const reloadFilters = () => {
-  startTimeDisplay.value = null
-  endTimeDisplay.value = null
   _reloadFilters()
 }
 
@@ -220,94 +273,26 @@ const reloadFilters = () => {
 filters.warning_level = null
 filters.start_time = null
 filters.end_time = null
-
-// 澶勭悊寮€濮嬫椂闂村彉鍖?
-const handleStartTimeChange = (value: Date | null) => {
-  startTimeDisplay.value = value
-  // 璁板綍鍘熷 Date 浠ヤ究绂佺敤瑙勫垯璁＄畻
-  filters.startTime = value || null
-  // 濡傛灉寮€濮嬫椂闂存櫄浜庢垨绛変簬缁撴潫鏃堕棿锛屾竻绌虹粨鏉熸椂闂?
-  if (value && filters.endTime && value.getTime() >= new Date(filters.endTime).getTime()) {
-    filters.endTime = null
-    filters.end_time = null
-    endTimeDisplay.value = null
+filters.channel_id = null
+function applyRouteScope() {
+  const id = Number(route.query.instanceId)
+  filters.channel_id = Number.isSafeInteger(id) && id > 0 ? id : null
+  for (const key of ['start_time', 'end_time']) {
+    const raw = route.query[key]
+    filters[key] =
+      typeof raw === 'string' && /^\d+$/.test(raw) && Number.isSafeInteger(Number(raw))
+        ? Number(raw)
+        : null
   }
-  // 杞彉涓哄悗绔渶瑕佺殑 Unix 绉掓椂闂存埑
-  filters.start_time = value ? Math.floor(value.getTime() / 1000) : null
 }
-
-// 澶勭悊缁撴潫鏃堕棿鍙樺寲
-const handleEndTimeChange = (value: Date | null) => {
-  // 璁板綍鍘熷 Date 浠ヤ究绂佺敤瑙勫垯璁＄畻
-  const adjusted: Date | null = value ? new Date(value) : null
-  // 鑻ユ椂闂存湭鎸囧畾锛?0:00:00锛夛紝榛樿璁剧疆鍒板綋澶?23:59:59
-  if (
-    adjusted &&
-    adjusted.getHours() === 0 &&
-    adjusted.getMinutes() === 0 &&
-    adjusted.getSeconds() === 0
-  ) {
-    adjusted.setHours(23, 59, 59, 999)
-  }
-  endTimeDisplay.value = adjusted
-  filters.endTime = adjusted || null
-  // 濡傛灉缁撴潫鏃堕棿鏃╀簬鎴栫瓑浜庡紑濮嬫椂闂达紝娓呯┖寮€濮嬫椂闂?
-  if (
-    adjusted &&
-    filters.startTime &&
-    adjusted.getTime() <= new Date(filters.startTime).getTime()
-  ) {
-    filters.startTime = null
-    filters.start_time = null
-    startTimeDisplay.value = null
-  }
-  // 杞彉涓哄悗绔渶瑕佺殑 Unix 绉掓椂闂存埑
-  filters.end_time = adjusted ? Math.floor(adjusted.getTime() / 1000) : null
-}
-
-// 绂佺敤寮€濮嬫椂闂寸殑鏃ユ湡閫夋嫨
-const disableStartDate = (time: Date) => {
-  if (!filters.endTime) return false
-  // 寮€濮嬫棩鏈熶笉寰楁櫄浜庣粨鏉熸棩鏈燂紙鍚屾棩鍏佽锛屽叿浣撴椂闂寸敱 disableStartTime 鎺у埗锛?
-  return time.getTime() > new Date(filters.endTime).getTime()
-}
-
-// 绂佺敤寮€濮嬫椂闂寸殑鏃堕棿閫夋嫨
-const disableStartTime = (date: Date, type: string) => {
-  if (!filters.endTime || type !== 'minute') return {}
-  const endTime = new Date(filters.endTime)
-  if (date.getDate() === endTime.getDate()) {
-    return {
-      disabledHours: () =>
-        Array.from({ length: 24 }, (_, i) => i).filter((h) => h > endTime.getHours()),
-      disabledMinutes: () =>
-        Array.from({ length: 60 }, (_, i) => i).filter((m) => m > endTime.getMinutes()),
-    }
-  }
-  return {}
-}
-
-// 绂佺敤缁撴潫鏃堕棿鐨勬棩鏈熼€夋嫨
-const disableEndDate = (time: Date) => {
-  if (!filters.startTime) return false
-  // 缁撴潫鏃ユ湡涓嶅緱鏃╀簬寮€濮嬫棩鏈燂紙鍚屾棩鍏佽锛屽叿浣撴椂闂寸敱 disableEndTime 鎺у埗锛?
-  return time.getTime() < new Date(filters.startTime).getTime()
-}
-
-// 绂佺敤缁撴潫鏃堕棿鐨勬椂闂撮€夋嫨
-const disableEndTime = (date: Date, type: string) => {
-  if (!filters.startTime || type !== 'minute') return {}
-  const startTime = new Date(filters.startTime)
-  if (date.getDate() === startTime.getDate()) {
-    return {
-      disabledHours: () =>
-        Array.from({ length: 24 }, (_, i) => i).filter((h) => h < startTime.getHours()),
-      disabledMinutes: () =>
-        Array.from({ length: 60 }, (_, i) => i).filter((m) => m < startTime.getMinutes()),
-    }
-  }
-  return {}
-}
+applyRouteScope()
+watch(
+  () => [route.query.instanceId, route.query.start_time, route.query.end_time],
+  () => {
+    applyRouteScope()
+    void fetchTableData(true)
+  },
+)
 
 // 鏍煎紡鍖栨椂闂达紙鏀寔 Unix 绉掓椂闂存埑鍜屾棩鏈熷瓧绗︿覆锛?
 const formatDateTime = (dateTime: number | string | null | undefined): string => {
@@ -338,16 +323,35 @@ const formatDateTime = (dateTime: number | string | null | undefined): string =>
   display: flex;
   flex-direction: column;
 
+  .alarm-records__sample {
+    align-self: flex-start;
+    width: auto;
+    margin-bottom: 0.08rem;
+  }
+
   .alarm-records__toolbar {
+    flex-wrap: nowrap;
+    gap: 0.2rem;
 
     .alarm-records__toolbar-left {
       position: relative;
       display: flex;
       align-items: center;
-      gap: 0.16rem;
+      flex: 1;
+      min-width: 0;
+    }
+
+    .alarm-records__toolbar-form {
+      display: flex;
+      align-items: center;
+      flex-wrap: nowrap;
+      gap: 0.2rem;
+      width: 100%;
     }
 
     .alarm-records__toolbar-right {
+      flex: none;
+      flex-wrap: nowrap;
       display: flex;
       align-items: center;
       gap: 0.16rem;
@@ -369,7 +373,6 @@ const formatDateTime = (dateTime: number | string | null | undefined): string =>
     .alarm-records__table-content {
       width: 100%;
       height: calc(100% - 0.92rem);
-      overflow-y: auto;
 
       .alarm-records__table-level-text {
         overflow: hidden;
@@ -377,23 +380,28 @@ const formatDateTime = (dateTime: number | string | null | undefined): string =>
         white-space: nowrap;
       }
     }
-
   }
 
   :deep(.alarm-records__toolbar-form.el-form--inline .el-form-item) {
-    margin-bottom: 0;
+    flex: none;
+    margin: 0;
+
+    .el-form-item__label {
+      margin-right: 0.12rem;
+    }
+
+    .el-form-item__content {
+      min-width: 0;
+    }
+
+    .el-select {
+      width: 2.3rem;
+    }
   }
 
-  .alarm-level--1 {
-    color: var(--vt-color-level-critical);
-  }
-
-  .alarm-level--2 {
-    color: var(--vt-color-level-warning);
-  }
-
-  .alarm-level--3 {
-    color: var(--vt-color-level-info);
+  :deep(.alarm-records__time-range .el-date-editor.el-range-editor) {
+    width: 4.8rem;
+    flex: none;
   }
 }
 </style>

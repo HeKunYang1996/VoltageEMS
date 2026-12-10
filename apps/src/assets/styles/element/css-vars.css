@@ -36,14 +36,14 @@
   /* ===== Border ===== */
   --el-border-color: var(--vt-border-color);
   --el-border-color-light: var(--vt-border-color);
-  --el-border-color-lighter: rgba(148, 166, 197, 0.18);
+  --el-border-color-lighter: var(--vt-border-lighter);
   --el-border-color-extra-light: var(--vt-border-color-soft);
   --el-border-color-dark: var(--vt-border-color-strong);
   --el-border-color-hover: var(--vt-border-color-strong);
 
   /* ===== Overlay / mask ===== */
   --el-mask-color: var(--vt-bg-overlay);
-  --el-overlay-color-light: rgba(10, 18, 33, 0.56);
+  --el-overlay-color-light: var(--vt-mask-light);
   --el-overlay-color: var(--vt-bg-overlay);
   --el-popup-modal-bg-color: var(--vt-bg-overlay);
 
@@ -80,14 +80,14 @@
   --el-button-hover-bg-color: var(--vt-color-hover);
   --el-button-hover-border-color: transparent;
   --el-button-active-text-color: var(--vt-text-primary);
-  --el-button-active-bg-color: rgba(255, 255, 255, 0.12);
+  --el-button-active-bg-color: var(--vt-control-active-bg);
   --el-button-active-border-color: transparent;
 
   /* ===== Input / textarea ===== */
-  --el-input-bg-color: var(--vt-bg-input);
-  --el-input-border-color: var(--vt-border-color);
-  --el-input-hover-border-color: var(--vt-border-color);
-  --el-input-focus-border-color: var(--vt-border-color);
+  --el-input-bg-color: var(--vt-control-surface);
+  --el-input-border-color: var(--vt-control-border);
+  --el-input-hover-border-color: var(--vt-control-hover-border);
+  --el-input-focus-border-color: var(--vt-control-focus);
   --el-input-text-color: var(--vt-text-primary);
   --el-input-placeholder-color: var(--vt-text-placeholder);
   --el-input-icon-color: var(--vt-text-secondary);
@@ -95,8 +95,8 @@
 
   /* ===== Select ===== */
   --el-select-input-color: var(--vt-text-placeholder);
-  --el-select-input-focus-border-color: var(--vt-border-color);
-  --el-select-border-color-hover: var(--vt-border-color);
+  --el-select-input-focus-border-color: var(--vt-control-focus);
+  --el-select-border-color-hover: var(--vt-control-hover-border);
   --el-select-disabled-border: var(--vt-border-color);
   --el-select-disabled-color: var(--vt-text-disabled);
   --el-select-close-hover-color: var(--vt-text-regular);
@@ -130,15 +130,14 @@
 
   /* ===== Dialog / Message ===== */
 
-
   --el-messagebox-bg-color: var(--vt-message-box-bg);
   --el-messagebox-title-color: var(--vt-text-primary);
-  --el-messagebox-width: 4.5rem;
+  --el-messagebox-width: 450px;
   --el-messagebox-font-size: var(--vt-font-size-base);
   --el-messagebox-font-line-height: var(--vt-line-height-relaxed);
   --el-messagebox-padding-primary: var(--vt-space-3);
 
-  --el-message-bg-color: rgba(33, 44, 73, 0.96);
+  --el-message-bg-color: var(--vt-message-bg);
   --el-message-border-color: var(--vt-border-color);
   --el-message-close-size: var(--vt-font-size-md);
   --el-message-close-icon-color: var(--vt-text-secondary);
@@ -150,10 +149,10 @@
   --el-menu-hover-bg-color: transparent;
   --el-menu-hover-text-color: var(--vt-text-primary);
   --el-menu-active-color: var(--vt-text-primary);
-  --el-menu-item-height: 0.42rem;
+  --el-menu-item-height: 42px;
   --el-menu-item-font-size: var(--vt-font-size-base);
   --el-menu-base-level-padding: var(--vt-space-5);
-  --el-menu-icon-width: 0.24rem;
+  --el-menu-icon-width: 24px;
   --el-menu-border-color: transparent;
 
   /* ===== Table ===== */
@@ -165,7 +164,7 @@
   --el-table-row-hover-bg-color: var(--vt-table-row-hover-bg);
   --el-table-current-row-bg-color: var(--vt-table-row-hover-bg);
   --el-table-border-color: var(--vt-border-color-soft);
-  --el-table-fixed-box-shadow: 0.03rem 0 0.06rem rgba(0, 0, 0, 0.06);
+  --el-table-fixed-box-shadow: 3px 0 6px var(--vt-shadow-color-soft);
   --el-table-index: var(--el-index-normal);
 
   /* ===== Pagination ===== */

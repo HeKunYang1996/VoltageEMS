@@ -5,7 +5,6 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "dev:demo": "vite --mode demo",
     "build": "vite build",
     "build:type-check": "run-p type-check \"build-only {@}\" --",
     "build:check": "vite build",
@@ -17,6 +16,7 @@
     "docker:deploy:fresh": "powershell -ExecutionPolicy Bypass -File scripts/docker-deploy.ps1 -NoCache",
     "docker:deploy:arm64": "powershell -ExecutionPolicy Bypass -File scripts/docker-deploy.ps1 -Mode export",
     "docker:deploy:arm64:remote": "powershell -ExecutionPolicy Bypass -File scripts/docker-deploy.ps1 -Mode export -RemoteHost root@192.168.30.62",
+    "docker:deploy:arm64:remote:sh": "bash scripts/docker-deploy.sh --export --remote-host root@192.168.30.62",
     "docker:deploy:amd64": "powershell -ExecutionPolicy Bypass -File scripts/docker-deploy.ps1 -Mode export -Platform linux/amd64",
     "docker:deploy:amd64:remote": "powershell -ExecutionPolicy Bypass -File scripts/docker-deploy.ps1 -Mode export -Platform linux/amd64 -RemoteHost root@192.168.30.62",
     "docker:deploy:multi": "powershell -ExecutionPolicy Bypass -File scripts/docker-deploy.ps1 -Mode push -Registry",

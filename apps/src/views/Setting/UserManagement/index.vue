@@ -16,16 +16,21 @@
     <div class="user-management__table">
       <LoadingBg :loading="loading">
         <el-table
+          v-table-overflow
+          height="calc(100% - 0.92rem)"
           :data="tableData"
-          class="user-management__table-content"
-          table-layout="auto"
+          class="user-management__table-content vt-user-table"
+          table-layout="fixed"
           align="left"
         >
-          <el-table-column prop="id" label="ID" />
-          <el-table-column prop="username" label="UserName">
+          <el-table-column prop="username" label="User" min-width="240">
             <template #default="{ row }">
-              <div class="user-info">
-                <div class="user-name">{{ row.username }}</div>
+              <div class="vt-user-cell">
+                <div class="vt-user-cell__avatar">{{ getAvatarName(row.username) }}</div>
+                <div class="vt-user-cell__text">
+                  <div class="vt-user-cell__name">{{ row.username }}</div>
+                  <div v-if="row.email" class="vt-user-cell__email">{{ row.email }}</div>
+                </div>
               </div>
             </template>
           </el-table-column>
@@ -74,7 +79,10 @@
           </el-table-column>
         </el-table>
 
-        <div id="user-management-pagination-anchor" class="user-management__pagination vt-pagination">
+        <div
+          id="user-management-pagination-anchor"
+          class="user-management__pagination vt-pagination"
+        >
           <el-pagination
             v-model:current-page="pagination.page"
             v-model:page-size="pagination.pageSize"
@@ -167,6 +175,12 @@ const handleDelete = (row: UserManagementInfo) => {
   deleteRow(row.id, 'Are you sure you want to delete this record?', userManagementRef.value)
   // })
 }
+const getAvatarName = (name?: string): string => {
+  const parts = (name ?? '').trim().split(/\s+/).filter(Boolean)
+  return parts.length > 1
+    ? `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase()
+    : (parts[0]?.[0] ?? '').toUpperCase()
+}
 </script>
 
 <style scoped lang="scss">
@@ -199,26 +213,8 @@ const handleDelete = (row: UserManagementInfo) => {
   .user-management__table {
     height: calc(100% - 0.52rem);
 
-    .user-info {
-      display: flex;
-      align-items: center;
-      height: var(--vt-table-cell-line-height);
-      min-width: 0;
-
-      .user-name {
-        font-size: 0.14rem;
-        letter-spacing: 0%;
-        color: rgba(255, 255, 255, 1);
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-    }
-
     .user-management__table-content {
       width: 100%;
-      height: calc(100% - 0.92rem);
-      overflow-y: auto;
 
       .user-management__operation {
         display: flex;
@@ -241,8 +237,7 @@ const handleDelete = (row: UserManagementInfo) => {
     }
 
     .user-management__pagination {
-      display: flex;
-      justify-content: flex-end;
+      /* display / justify-content / padding 由 .vt-pagination 提供；此处仅补额外纵向外边距 */
       margin: 0.2rem 0;
     }
   }
@@ -252,12 +247,12 @@ const handleDelete = (row: UserManagementInfo) => {
 }
 
 .status-enabled {
-  color: #67c23a;
+  color: var(--vt-color-success);
   font-weight: 500;
 }
 
 .status-disabled {
-  color: #909399;
+  color: var(--vt-color-danger);
   font-weight: 500;
 }
 </style>

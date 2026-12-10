@@ -1,3 +1,5 @@
+@import './styles/ems-colors.css';
+@import './styles/ems-components.css';
 @import './styles/tokens.css';
 @import './styles/element/css-vars.css';
 @import './styles/base.css';

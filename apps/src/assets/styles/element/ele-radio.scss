@@ -12,9 +12,9 @@
 
   display: inline-flex;
   align-items: center;
-  height: 0.32rem;
+  height: 32px;
   margin-right: var(--vt-space-4);
-  color: rgba(255, 255, 255, 0.6);
+  color: var(--vt-white-60);
   font-size: var(--vt-font-size-base);
   font-weight: var(--vt-font-weight-normal);
   line-height: var(--vt-line-height-normal);
@@ -64,7 +64,7 @@
 .el-radio.is-focus {
   .el-radio__inner {
     border-color: var(--vt-color-primary);
-    box-shadow: 0 0 0 0.02rem rgba(255, 105, 0, 0.2);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--vt-color-primary) 20%, transparent);
   }
 }
 
@@ -98,10 +98,10 @@
 .el-radio__inner {
   position: relative;
   display: inline-block;
-  width: 0.12rem;
-  height: 0.12rem;
+  width: 12px;
+  height: 12px;
   background-color: transparent;
-  border: 0.01rem solid rgba(148, 166, 197, 0.3);
+  border: 1px solid var(--vt-border-color);
   border-radius: 50%;
   box-sizing: border-box;
   transition: all var(--vt-transition-fast);
@@ -111,9 +111,9 @@
     position: absolute;
     top: 50%;
     left: 50%;
-    width: 0.06rem;
-    height: 0.06rem;
-    background-color: #ffffff;
+    width: 6px;
+    height: 6px;
+    background-color: var(--vt-text-primary);
     border-radius: 50%;
     transform: translate(-50%, -50%) scale(0);
     transition: transform var(--vt-transition-fast);
@@ -123,7 +123,7 @@
 // --- Label ---
 .el-radio__label {
   padding-left: var(--vt-space-1);
-  color: rgba(255, 255, 255, 0.6);
+  color: var(--vt-white-60);
   font-size: var(--vt-font-size-base);
   transition: color var(--vt-transition-fast);
   user-select: none;
@@ -153,7 +153,7 @@
       margin-right: 0;
       padding: var(--vt-space-1) var(--vt-space-4);
       background-color: transparent;
-      border: 0.01rem solid var(--vt-border-color);
+      border: 1px solid var(--vt-border-color);
       border-radius: 0;
       transition: all var(--vt-transition-fast);
 
@@ -182,7 +182,7 @@
 
       &:hover:not(.is-disabled) {
         border-color: var(--vt-color-primary);
-        color: #ffffff;
+        color: var(--vt-text-primary);
         z-index: 1;
       }
 
@@ -190,10 +190,10 @@
         z-index: 2;
         background-color: var(--vt-color-primary);
         border-color: var(--vt-color-primary);
-        color: #ffffff;
+        color: var(--vt-text-primary);
 
         .el-radio__label {
-          color: #ffffff;
+          color: var(--vt-text-primary);
         }
       }
 
@@ -223,10 +223,10 @@
   gap: var(--vt-space-2);
 
   .switch-label {
-    margin-right: 0.02rem;
+    margin-right: 2px;
     color: var(--vt-text-primary);
     opacity: 0.9;
-    font-size: 0.18rem;
+    font-size: 18px;
     font-weight: 600;
   }
 }
@@ -237,7 +237,7 @@
 
     .el-radio__label {
       color: rgba(255, 255, 255, 0.85);
-      font-size: 0.16rem;
+      font-size: 16px;
       font-weight: 600;
     }
 

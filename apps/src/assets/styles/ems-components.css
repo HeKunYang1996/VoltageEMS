@@ -1,0 +1,218 @@
+/* EMS component tokens. The color palette is supplied by ems-colors.css. */
+:root {
+  --vt-chrome-bg: #0d2547;
+  --vt-chrome-border: rgba(199, 199, 199, 0.3);
+  --vt-chrome-shadow-color: rgba(0, 53, 162, 0.25);
+  --vt-chrome-sidebar-shadow: inset -4px 0 16px var(--vt-chrome-shadow-color);
+  --vt-chrome-header-shadow: inset 0 -4px 16px var(--vt-chrome-shadow-color);
+  --vt-chrome-avatar-bg: color-mix(in srgb, var(--vt-color-accent) 20%, transparent);
+  --vt-chrome-padding: 20px;
+  --vt-chrome-end-padding: 30px;
+  --vt-chrome-header-height: 85px;
+  --vt-nav-width: 220px;
+  --vt-nav-collapsed-width: 85px;
+  --vt-nav-item-height: 42px;
+  --vt-nav-item-gap: 28px;
+  --vt-nav-child-height: 36px;
+  --vt-nav-child-gap: 10px;
+  --vt-nav-active-bg: linear-gradient(90deg, #0035a2, var(--vt-color-primary));
+  --vt-nav-active-border: inset 0 0 0 1px var(--vt-color-primary);
+  --vt-nav-active-cut: 8px;
+  --vt-nav-active-shape: polygon(
+    var(--vt-nav-active-cut) 0, 100% 0, 100% calc(100% - var(--vt-nav-active-cut)),
+    calc(100% - var(--vt-nav-active-cut)) 100%, 0 100%, 0 var(--vt-nav-active-cut)
+  );
+  --vt-nav-child-active-bg: color-mix(in srgb, var(--vt-color-primary) 20%, transparent);
+  --vt-nav-child-active-text: color-mix(in srgb, var(--vt-color-accent) 70%, var(--vt-text-primary));
+  --vt-nav-popup-bg: var(--vt-dialog-fixed-bg);
+
+  /* Two-line user identity cells, shared by cloud and edge user management. */
+  --vt-user-table-row-height: 60px;
+  --vt-user-table-cell-padding-y: 9px;
+  --vt-user-cell-height: 40px;
+  --vt-user-cell-gap: 10px;
+  --vt-user-avatar-size: 40px;
+  --vt-user-avatar-font-size: 18px;
+  --vt-user-name-font-size: 16px;
+  --vt-user-email-font-size: 14px;
+  --vt-user-text-line-height: 20px;
+
+  --vt-table-row-height: 40px;
+  --vt-table-operation-icon-hover-filter: brightness(0) saturate(100%) invert(27%) sepia(100%) saturate(3670%) hue-rotate(212deg) brightness(96%) contrast(106%);
+  --vt-table-cell-padding-y: 9px;
+  --vt-table-cell-padding-x: 20px;
+  --vt-table-cell-line-height: 22px;
+  --vt-table-heading-text: color-mix(in srgb, var(--vt-text-primary) 60%, transparent);
+  --vt-control-surface: var(--vt-bg-input);
+  --vt-control-border: var(--vt-border-color);
+  --vt-control-hover-border: var(--vt-border-color-strong);
+  --vt-control-focus: var(--vt-color-accent);
+  --vt-control-error-border: var(--vt-color-danger);
+  --vt-control-height: 32px;
+
+
+  --vt-shadow-base: 0 2px 4px rgba(0, 0, 0, 0.12), 0 0 6px rgba(0, 0, 0, 0.04);
+  --vt-shadow-dialog: 0 4px 12px rgba(0, 0, 0, 0.35);
+  --vt-z-toast: 3000;
+  --vt-white-50: rgba(255, 255, 255, 0.5);
+  --vt-border-gradient-popper: linear-gradient(
+    117.64deg,
+    var(--vt-border-color) 2.73%,
+    transparent 25.27%,
+    var(--vt-border-color) 41.05%,
+    color-mix(in srgb, var(--vt-border-color) 34.422%, transparent) 61.63%,
+    var(--vt-border-color) 97.67%
+  ) 1;
+
+  /* VoltageEMS Element Plus baseline: dimensions and dedicated state colors. */
+  --vt-button-padding-sm: 0 12px;
+  --vt-button-padding: 0 16px;
+  --vt-button-line-height: 1.5;
+  --vt-white-60: rgba(255, 255, 255, 0.6);
+  --vt-table-cell-inner-height: calc(var(--vt-table-row-height) - var(--vt-table-cell-padding-y) * 2);
+  --vt-shadow-color-soft: rgba(0, 0, 0, 0.06);
+  --vt-shadow-color-strong: rgba(0, 0, 0, 0.25);
+  --vt-notification-error-title: #ff8a80;
+  --vt-notification-error-content: #ffcdd2;
+  --vt-notification-error-button-hover: #f44336;
+  --vt-notification-error-button-active: #c62828;
+  --vt-notification-success-title: #a5d6a7;
+  --vt-notification-success-content: #c8e6c9;
+  --vt-tabs-border-color: #7a8092;
+  --vt-control-disabled-bg: rgba(255, 255, 255, 0.04);
+  --vt-control-disabled-border: rgba(148, 166, 197, 0.16);
+  --vt-control-active-bg: rgba(255, 255, 255, 0.12);
+  --vt-message-bg: rgba(33, 44, 73, 0.96);
+  --vt-mask-light: rgba(10, 18, 33, 0.56);
+  --vt-border-lighter: rgba(148, 166, 197, 0.18);
+
+  /* Element Plus Select / Dropdown: one scroll owner; keep the original 150px design height. */
+  --vt-select-dropdown-max-height: 150px;
+  --vt-select-dropdown-viewport-gap: 24px;
+  --vt-select-option-padding: 12px;
+  --vt-select-scrollbar-width: 6px;
+  --vt-popper-shadow: 0 4px 10px rgba(0, 0, 0, 0.25);
+  --vt-popper-blur: blur(20px);
+
+  --vt-card-bg: var(--vt-bg-glass-heavy);
+  --vt-card-bg-soft: var(--vt-bg-glass);
+  --vt-card-border: var(--vt-border-color);
+  --vt-card-border-gradient: linear-gradient(
+    117.64deg,
+    rgba(148, 166, 197, 0.72) 2.73%,
+    rgba(148, 166, 197, 0) 31.73%,
+    rgba(148, 166, 197, 0.34) 71.62%,
+    rgba(148, 166, 197, 0.72) 97.67%
+  );
+  --vt-card-soft-border-gradient: linear-gradient(
+    116.72deg,
+    rgba(148, 166, 197, 0.3) 2.77%,
+    rgba(148, 166, 197, 0) 32.16%,
+    rgba(148, 166, 197, 0.1) 72.59%,
+    rgba(148, 166, 197, 0.3) 98.99%
+  );
+  --vt-card-title-color: color-mix(in srgb, var(--vt-text-primary) 60%, transparent);
+  --vt-card-value-color: var(--vt-text-primary);
+  --vt-card-unit-color: color-mix(in srgb, var(--vt-text-primary) 50%, transparent);
+  /* 通用模块卡片：对齐 Figma「EMS V1.3」概览卡片（bg/glass 20% + border/color/soft 1px，直角）。 */
+  --vt-card-radius: 0;
+  --vt-card-padding: 20px;
+  --vt-bg-module: var(--vt-bg-glass);
+  --vt-border-module: var(--vt-border-color-soft);
+  --vt-shadow-module: none;
+  --vt-bg-module-plain: var(--vt-bg-glass);
+  --vt-border-module-plain: var(--vt-border-color-soft);
+  --vt-radius-module: var(--vt-card-radius);
+  --vt-module-border-width: 1px;
+
+  --vt-icon-frame-bg: var(--vt-card-bg-soft);
+  --vt-icon-frame-radius: 4px;
+
+  /* ---------- Floating panel (dialog / drawer / AI assistant) ----------
+   * 大圆角浮层面板的统一规格：20px 圆角 + 悬浮投影 + 渐隐分隔线。
+   * 面板底色按主题取自 --vt-bg-panel / --vt-bg-panel-strong。
+   */
+  --vt-float-radius: 20px;
+  --vt-float-shadow: 0 16px 48px rgba(0, 0, 0, 0.35),
+    0 2px 6px rgba(0, 0, 0, 0.12);
+  /* 浮层内部的分隔线：白色 10% 叠在深底上，浅色主题会覆盖 */
+  --vt-float-divider: rgba(255, 255, 255, 0.1);
+}
+
+:root[data-ems-theme="light"] {
+  --vt-chrome-bg: var(--vt-bg-panel);
+  --vt-chrome-border: var(--vt-border-color);
+  --vt-chrome-shadow-color: var(--vt-effect-shadow-panel-contact);
+  --vt-nav-active-bg: var(--vt-color-primary);
+  --vt-float-shadow: var(--vt-shadow-base);
+  --vt-float-divider: var(--vt-border-color-soft);
+  /* 浅色主题下卡片保持不透明白底，与云端 CloudEMS 同一规则。 */
+  --vt-bg-module: var(--vt-bg-panel);
+  --vt-bg-module-plain: var(--vt-bg-panel);
+}
+
+/* 通用卡片外框。业务布局、标题装饰图与交互由各端组件提供。 */
+.vt-module-panel {
+  position: relative;
+  z-index: 0;
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  isolation: isolate;
+  padding: var(--vt-card-padding);
+  border: none;
+  border-radius: var(--vt-radius-module);
+  background: var(--vt-bg-module);
+  box-shadow: var(--vt-shadow-module);
+}
+
+.vt-module-panel::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  padding: var(--vt-module-border-width);
+  border-radius: inherit;
+  background: var(--vt-border-module);
+  pointer-events: none;
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+}
+
+.vt-module-panel > * {
+  position: relative;
+  z-index: 1;
+}
+
+/* Repeated and nested content uses the same geometry without a luminous frame. */
+.vt-module-panel.vt-module-panel--plain {
+  background: var(--vt-bg-module-plain);
+  box-shadow: inset 0 0 0 var(--vt-module-border-width) var(--vt-border-module-plain);
+}
+
+.vt-module-panel.vt-module-panel--plain::before {
+  content: none;
+}
+
+/* Enabled / Disabled switches in user management use the same semantic colors as the table. */
+.el-switch.vt-enabled-switch:not(.is-disabled) .el-switch__core {
+  background: var(--vt-color-danger);
+}
+
+.el-switch.vt-enabled-switch.is-checked:not(.is-disabled) .el-switch__core {
+  background: var(--vt-color-success);
+}
+
+.el-switch.vt-enabled-switch.is-checked .el-switch__action {
+  color: var(--vt-color-success);
+}
+
+.vt-topology-title {
+  font-family: var(--vt-font-family-base);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 20px;
+}

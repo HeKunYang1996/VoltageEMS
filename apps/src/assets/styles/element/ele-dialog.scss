@@ -6,7 +6,7 @@
 .el-overlay.el-overlay {
   position: absolute;
   inset: 0;
-  backdrop-filter: blur(0.04rem);
+  backdrop-filter: blur(4px);
   transition: all 0.3s ease;
 
   .el-overlay-dialog {
@@ -24,16 +24,15 @@
     --el-dialog-font-line-height: var(--vt-line-height-relaxed);
     --el-dialog-padding-primary: var(--vt-space-5);
 
-
     display: flex;
     flex-direction: column;
-    padding: 0.2rem;
+    padding: 20px;
     margin: 0 auto;
     border-radius: 0;
-    box-shadow: 0 0.04rem 0.1rem rgba(0, 0, 0, 0.25);
-    backdrop-filter: blur(0.2rem);
+    box-shadow: 0 4px 10px var(--vt-shadow-color-strong);
+    backdrop-filter: blur(20px);
     background: var(--vt-bg-page);
-    border: 0.01rem solid;
+    border: 1px solid;
     border-image: var(--vt-border-gradient-popper);
     overflow: hidden;
 
@@ -46,10 +45,10 @@
       margin: 0;
       padding: 0;
       border-radius: 0;
-      box-shadow: 0 0.04rem 0.1rem rgba(0, 0, 0, 0.25);
-      backdrop-filter: blur(0.2rem);
+      box-shadow: 0 4px 10px var(--vt-shadow-color-strong);
+      backdrop-filter: blur(20px);
       background: var(--vt-bg-page);
-      border: 0.01rem solid;
+      border: 1px solid;
       border-image: var(--vt-border-gradient-popper);
       overflow: hidden;
       display: flex;
@@ -57,9 +56,9 @@
 
       .el-dialog__header {
         margin: 0;
-        padding: 0.2rem 0.24rem;
+        padding: 20px 24px;
         color: var(--vt-text-primary);
-        font-size: 0.24rem;
+        font-size: 24px;
       }
 
       .el-dialog__close {
@@ -70,24 +69,24 @@
         flex: 1 1 auto;
         min-height: 0;
         overflow: auto;
-        padding: 0.2rem 0.2rem 0;
+        padding: 20px 20px 0;
 
         .el-dialog--form & {
-          padding: 0.24rem 0.24rem 0.12rem;
+          padding: 24px 24px 12px;
         }
 
         &::-webkit-scrollbar {
-          width: 0.06rem;
+          width: 6px;
         }
 
         &::-webkit-scrollbar-track {
           background: var(--vt-scrollbar-track-light);
-          border-radius: 0.03rem;
+          border-radius: 3px;
         }
 
         &::-webkit-scrollbar-thumb {
           background: var(--vt-scrollbar-thumb-light);
-          border-radius: 0.03rem;
+          border-radius: 3px;
 
           &:hover {
             background: var(--vt-scrollbar-thumb-light-hover);
@@ -97,7 +96,7 @@
     }
 
     .el-dialog__header {
-      padding: 0.2rem 0.24rem;
+      padding: 20px 24px;
       background: transparent;
       border-bottom: none;
       position: relative;
@@ -105,16 +104,16 @@
       .el-dialog__title {
         margin: 0;
         color: var(--vt-text-primary);
-        font-size: 0.18rem;
+        font-size: 18px;
         font-weight: 600;
         line-height: 1.4;
       }
 
       .el-dialog__headerbtn {
-        top: 0.05rem;
-        right: 0.15rem;
-        width: 0.48rem;
-        height: 0.48rem;
+        top: 5px;
+        right: 15px;
+        width: 48px;
+        height: 48px;
         display: flex;
         align-items: center;
         justify-content: center;
@@ -122,21 +121,20 @@
 
         .el-dialog__close {
           color: var(--vt-text-primary);
-          font-size: 0.16rem;
+          font-size: 16px;
           font-weight: bold;
         }
       }
-
     }
 
     .el-dialog__body {
       flex: 1;
       min-height: 0;
-      padding: 0 0.2rem;
+      padding: 0 20px;
       background: transparent;
 
       .el-dialog--form & {
-        padding: 0.24rem 0.24rem 0.12rem;
+        padding: 24px 24px 12px;
       }
 
       // .el-table {
@@ -156,17 +154,17 @@
       // }
 
       &::-webkit-scrollbar {
-        width: 0.06rem;
+        width: 6px;
       }
 
       &::-webkit-scrollbar-track {
         background: var(--vt-scrollbar-track-light);
-        border-radius: 0.03rem;
+        border-radius: 3px;
       }
 
       &::-webkit-scrollbar-thumb {
         background: var(--vt-scrollbar-thumb-light);
-        border-radius: 0.03rem;
+        border-radius: 3px;
 
         &:hover {
           background: var(--vt-scrollbar-thumb-light-hover);
@@ -175,16 +173,14 @@
     }
 
     .el-dialog__footer {
-      margin: 0 0.2rem;
-      padding: 0.4rem 0 0.2rem;
+      margin: 0 20px;
+      padding: 40px 0 20px;
       background: transparent;
-      border-top: 0.01rem solid var(--vt-border-color-soft);
+      border-top: 1px solid var(--vt-border-color-soft);
       display: flex;
       justify-content: flex-end;
     }
   }
-
-
 }
 
 // ---- Dialog elements ----

@@ -20,19 +20,22 @@
       </div>
       <div class="home-left-bottom">
         <div class="home-left-LineChart">
-          <ModuleCard title="Power Curve">
+          <ModuleCard class="vt-module-panel" title="Power Curve">
             <div v-if="historyState !== 'ready'" class="home-chart-empty">{{ historyNotice }}</div>
-            <LineChart v-else
+            <LineChart
+              v-else
               :xAxiosOption="xAxiosOption"
               :yAxiosOption="lineChartYAxiosOption"
               :series="lineChartSeries"
+              :area-opacity="0"
             />
           </ModuleCard>
         </div>
         <div class="home-left-EnergyChart">
-          <ModuleCard title="Energy Chart">
+          <ModuleCard class="vt-module-panel" title="Energy Chart">
             <div v-if="historyState !== 'ready'" class="home-chart-empty">{{ historyNotice }}</div>
-            <StackedBarChart v-else
+            <StackedBarChart
+              v-else
               :xAxiosOption="xAxiosOption"
               :yAxiosOption="yAxiosOption"
               :series="energySeries"
@@ -43,7 +46,7 @@
     </div>
     <div class="home-right">
       <div class="home-station">
-        <ModuleCard title="Station Information">
+        <ModuleCard class="vt-module-panel" title="Station Information">
           <div class="home-stationList">
             <div v-for="item in stationInfoList" :key="item.id" class="home-stationItem">
               <EnergyCard
@@ -57,61 +60,10 @@
         </ModuleCard>
       </div>
       <div class="home-device">
-        <ModuleCard title="Device Information">
-          <!-- <div class="home-deviceValue">
-              <div class="home-deviceValue-item" v-for="item in deviceInfoList" :key="item.title">
-                <span class="deviceValue-item-title">{{ item.title }}:</span>
-                <span class="deviceValue-item-value">{{ item.value }}</span>
-                &nbsp;
-                <span class="deviceValue-item-unit">{{ item.unit }}</span>
-              </div>
-            </div> -->
-          <div class="home-decice-Carousel">
-            <el-carousel
-              ref="carouselRef"
-              :autoplay="false"
-              arrow="never"
-              indicator-position="none"
-              class="home-device-carousel"
-            >
-              <el-carousel-item
-                v-for="(item, index) in deviceInfoList"
-                :key="index"
-                class="home-device-carousel__item"
-              >
-                <div class="home-decice-Carousel-item">
-                  <div class="home-deviceValue">
-                    <div
-                      class="home-deviceValue-item"
-                      v-for="dataItem in item.data"
-                      :key="dataItem.id"
-                    >
-                      <span class="deviceValue-item-title">{{ dataItem.title }}:</span>
-                      <span class="deviceValue-item-value">{{ dataItem.values }}</span>
-                      &nbsp;
-                      <span class="deviceValue-item-unit">{{ dataItem.unit }}</span>
-                    </div>
-                  </div>
-                  <img :src="item.icon" />
-                  <div class="item-name">{{ item.name }}</div>
-                </div>
-              </el-carousel-item>
-            </el-carousel>
-
-            <!-- 自定义左右切换按钮 -->
-            <div class="custom-carousel-controls">
-              <div class="custom-arrow custom-arrow-left" @click="handlePrev">
-                <img :src="arrowLeftImg" alt="Previous" />
-              </div>
-              <div class="custom-arrow custom-arrow-right" @click="handleNext">
-                <img :src="arrowRightImg" alt="Next" />
-              </div>
-            </div>
-          </div>
-        </ModuleCard>
+        <HomeDeviceHealth class="vt-module-panel" />
       </div>
       <div class="home-alarms">
-        <ModuleCard title="Alarm Information">
+        <ModuleCard class="vt-module-panel" title="Alarm Information">
           <div
             class="home-alarmsList"
             @touchstart="handleAlarmTouchStart"
@@ -119,7 +71,13 @@
             @touchend="handleAlarmTouchEnd"
           >
             <div v-if="alarmPullDistance > 0" class="home-alarmsRefreshHint">
-              {{ refreshingAlarms ? 'Refreshing...' : alarmPullDistance >= ALARM_PULL_TRIGGER ? 'Release to refresh' : 'Pull to refresh' }}
+              {{
+                refreshingAlarms
+                  ? 'Refreshing...'
+                  : alarmPullDistance >= ALARM_PULL_TRIGGER
+                    ? 'Release to refresh'
+                    : 'Pull to refresh'
+              }}
             </div>
             <div class="home-alarmsItem" v-for="item in alarmInfoList" :key="item.id">
               <div class="alarms__item-name" :title="item.deviceName">{{ item.deviceName }}</div>
@@ -141,7 +99,13 @@
               <div class="alarms__item-msg" :title="item.alarmMsg">{{ item.alarmMsg }}</div>
             </div>
             <div v-if="!alarmInfoList.length" class="home-alarmsEmpty">
-              {{ refreshingAlarms ? 'Loading alarms...' : alarmLoadState === 'ready' ? 'No current alarms' : 'Alarm data unavailable' }}
+              {{
+                refreshingAlarms
+                  ? 'Loading alarms...'
+                  : alarmLoadState === 'ready'
+                    ? 'No current alarms'
+                    : 'Alarm data unavailable'
+              }}
             </div>
           </div>
         </ModuleCard>
@@ -155,7 +119,6 @@ import type { EnergyCard } from '@/types/home'
 import { HOMEPAGE_POINT_IDS } from '@/types/home'
 import useWebSocket from '@/composables/useWebSocket'
 import { formatNumber, parseSampleTimestamp } from '@/utils/common'
-
 
 import ModuleCard from '@/components/card/ModuleCard.vue'
 import StackedBarChart from '@/components/charts/StackedBarChart.vue'
@@ -173,19 +136,12 @@ import {
 import { getCurrentAlarms } from '@/api/alarm'
 import type { CurrentAlarmData } from '@/types/alarm'
 import type { AlarmMessage } from '@/types/websocket'
-import { watch, onMounted, onUnmounted } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import wsManager from '@/utils/websocket'
 
 import alarmL1 from '@/assets/icons/home-alarm-L1.svg'
 import alarmL2 from '@/assets/icons/home-alarm-L2.svg'
 import alarmL3 from '@/assets/icons/home-alarm-L3.svg'
-
-import arrowLeftImg from '@/assets/icons/arrow-left.svg'
-import arrowRightImg from '@/assets/icons/arrow-right.svg'
-
-import devicePV from '@/assets/icons/device-pv.svg'
-import deviceDiesel from '@/assets/icons/device-diesel.svg'
-import deviceBattery from '@/assets/images/device-battery.png'
 
 import PVEnergy from '@/assets/icons/icon-pv-energy.svg'
 import DieselEnergy from '@/assets/icons/icon-diesel-energy.svg'
@@ -194,6 +150,7 @@ import SavingBilling from '@/assets/icons/icon-saving-billing.svg'
 import ESSEnergyIcon from '@/assets/icons/icon-ess-energy.svg'
 
 import HomeBg from './HomeBg.vue'
+import HomeDeviceHealth from './HomeDeviceHealth.vue'
 
 /** imgurl 到图标路径（Energy Card / Station 使用，拓扑图与 Device 无视 imgurl） */
 const ICON_BY_IMGURL: Record<string, string> = {
@@ -232,11 +189,11 @@ function displayValue(v: string | number | null | undefined): string {
 /** Energy Card / Station 点位默认 name/unit（无 WebSocket 数据时的占位） */
 const HOMEPAGE_POINT_DEFAULTS: Record<number, { name: string; unit: string; imgurl?: string }> = {
   1: { name: 'PV Energy', unit: 'kWh', imgurl: 'icon-pv-energy' },
-  2: { name: 'Diesel Energy', unit: 'kWh', imgurl: 'icon-diesel-energy' },
+  2: { name: 'DG Energy', unit: 'kWh', imgurl: 'icon-diesel-energy' },
   3: { name: 'Energy Used', unit: 'kWh', imgurl: 'icon-energy-used' },
   4: { name: 'Saving Billing', unit: '$', imgurl: 'icon-saving-billing' },
   5: { name: 'PV Power', unit: 'kW', imgurl: 'icon-pv-energy' },
-  6: { name: 'Diesel Power', unit: 'kW', imgurl: 'icon-diesel-energy' },
+  6: { name: 'Diesel generator power', unit: 'kW', imgurl: 'icon-diesel-energy' },
   7: { name: 'ESS Power', unit: 'kW', imgurl: 'icon-ess-energy' },
   8: { name: 'P', unit: 'kW' },
   9: { name: 'U', unit: 'V' },
@@ -267,7 +224,7 @@ const energyDashboardList = computed<EnergyCard[]>(() =>
   }),
 )
 
-/** Station information：id 5-7 */
+/** Station Information：id 5-7，由 homepage_batch 推送（与 Energy Card 同源）。 */
 const stationInfoList = computed<EnergyCard[]>(() =>
   HOMEPAGE_POINT_IDS.stationInfo.map((id) => {
     const p = pointStore[id]
@@ -337,51 +294,33 @@ const tuopuData = computed(() => {
   }
 })
 
-/** Device information：PV/Diesel/ESS 轮播（拓扑图与 Device 无视 imgurl，使用固定图标） */
-interface DevicePointItem {
-  id: number
-  title: string
-  values: string | number
-  unit: string
-}
-interface DeviceSlide {
-  data: DevicePointItem[]
-  icon: string
-  name: string
-}
-const deviceIcons = [devicePV, deviceDiesel, deviceBattery]
-const deviceNames = ['PV', 'Diesel Generator', 'ESS']
-const deviceInfoList = computed<DeviceSlide[]>(() =>
-  HOMEPAGE_POINT_IDS.deviceInfo.map((ids, idx) => ({
-    data: ids.map((pointId) => {
-      const p = pointStore[pointId]
-      const def = HOMEPAGE_POINT_DEFAULTS[pointId]
-      return {
-        id: pointId,
-        title: p?.name ?? def?.name,
-        values: displayValue(p?.values),
-        unit: p?.unit ?? def?.unit,
-      }
-    }),
-    icon: deviceIcons[idx],
-    name: deviceNames[idx],
-  })),
-)
-
 /** 应用 homepage_batch 推送数据*/
 function applyHomepageBatch(data: {
-  updates?: Array<{ id: number; name: string; values?: number | null; ts?: number | null; unit: string; imgurl?: string }>
+  updates?: Array<{
+    id: number
+    name: string
+    values?: number | null
+    ts?: number | null
+    unit: string
+    imgurl?: string
+  }>
 }) {
   const updates = data?.updates ?? []
   // Every batch is a full snapshot. Removed points must not retain old readings.
-  Object.keys(pointStore).forEach((id) => { delete pointStore[Number(id)] })
+  Object.keys(pointStore).forEach((id) => {
+    delete pointStore[Number(id)]
+  })
   for (const u of updates) {
     pointStore[u.id] = {
       id: u.id,
       name: u.name,
       // A push timestamp is not a measurement timestamp. Initial SHM zeros have no sample.
-      values: parseSampleTimestamp(u.ts) !== null && typeof u.values === 'number' && Number.isFinite(u.values)
-        ? u.values : null,
+      values:
+        parseSampleTimestamp(u.ts) !== null &&
+        typeof u.values === 'number' &&
+        Number.isFinite(u.values)
+          ? u.values
+          : null,
       unit: u.unit,
       imgurl: u.imgurl,
     }
@@ -389,9 +328,16 @@ function applyHomepageBatch(data: {
 }
 
 /** Homepage cards and topology always use backend custom bindings. */
-watch(wsManager.status, (status) => {
-  if (status !== 'connected') Object.keys(pointStore).forEach((id) => { delete pointStore[Number(id)] })
-}, { flush: 'sync' })
+watch(
+  wsManager.status,
+  (status) => {
+    if (status !== 'connected')
+      Object.keys(pointStore).forEach((id) => {
+        delete pointStore[Number(id)]
+      })
+  },
+  { flush: 'sync' },
+)
 useWebSocket(
   {
     source: 'homepage',
@@ -516,7 +462,6 @@ const handleAlarmTouchEnd = () => {
   alarmTouchStartY.value = null
 }
 
-fetchHomeAlarms()
 watch(wsManager.status, (status) => {
   if (status === 'connected') fetchHomeAlarms()
   else {
@@ -531,20 +476,18 @@ watch(wsManager.status, (status) => {
 // ─── 图表数据（Power Curve + Energy Chart）────────────────────
 const chartXAxisData = ref<string[]>([])
 const historyState = ref<'loading' | 'ready' | 'empty' | 'error'>('loading')
-const historyNotice = computed(() => historyState.value === 'error'
-  ? 'Historical data unavailable' : historyState.value === 'loading' ? 'Loading history...' : 'No history data')
+const historyNotice = computed(() =>
+  historyState.value === 'error'
+    ? 'Historical data unavailable'
+    : historyState.value === 'loading'
+      ? 'Loading history...'
+      : 'No history data',
+)
 
-const lineChartSeries = ref([
-  { name: 'PV', data: [] as (number | null)[], color: 'rgba(105, 203, 255, 1)' },
-  { name: 'DG', data: [] as (number | null)[], color: 'rgba(246, 200, 95, 1)' },
-  { name: 'ESS', data: [] as (number | null)[], color: 'rgba(29, 134, 255, 1)' },
-])
-
-const energySeries = ref([
-  { name: 'PV', data: [] as (number | null)[], color: 'rgba(105, 203, 255, 1)' },
-  { name: 'DG', data: [] as (number | null)[], color: 'rgba(246, 200, 95, 1)' },
-  { name: 'ESS', data: [] as (number | null)[], color: 'rgba(29, 134, 255, 1)' },
-])
+const chartColors = { pv: '#6786b3', diesel: '#0035a2', ess: '#005ee8' }
+type HomeChartSeries = { name: string; data: (number | null)[]; color: string }
+const lineChartSeries = ref<HomeChartSeries[]>([])
+const energySeries = ref<HomeChartSeries[]>([])
 
 const xAxiosOption = computed(() => ({ xAxiosData: chartXAxisData.value }))
 const yAxiosOption = { yUnit: 'kWh' }
@@ -596,14 +539,14 @@ const fetchHomeChartData = async () => {
     chartXAxisData.value = chart.timestamps.map(fmtLabel)
     historyState.value = chart.timestamps.length ? 'ready' : 'empty'
     lineChartSeries.value = [
-      { name: 'PV', data: chart.values('pvPower'), color: 'rgba(105, 203, 255, 1)' },
-      { name: 'DG', data: chart.values('dgPower'), color: 'rgba(246, 200, 95, 1)' },
-      { name: 'ESS', data: chart.values('essPower'), color: 'rgba(29, 134, 255, 1)' },
+      { name: 'PV', data: chart.values('pvPower'), color: chartColors.pv },
+      { name: 'DG', data: chart.values('dgPower'), color: '#9bbce7' },
+      { name: 'ESS', data: chart.values('essPower'), color: chartColors.ess },
     ]
     energySeries.value = [
-      { name: 'PV', data: chart.values('pvEnergy'), color: 'rgba(105, 203, 255, 1)' },
-      { name: 'DG', data: chart.values('dgEnergy'), color: 'rgba(246, 200, 95, 1)' },
-      { name: 'ESS Discharge', data: chart.values('essEnergy'), color: 'rgba(29, 134, 255, 1)' },
+      { name: 'PV', data: chart.values('pvEnergy'), color: chartColors.pv },
+      { name: 'DG', data: chart.values('dgEnergy'), color: chartColors.diesel },
+      { name: 'ESS Discharge', data: chart.values('essEnergy'), color: chartColors.ess },
     ]
   } catch (error) {
     if (myToken !== chartRequestToken || controller.signal.aborted) return
@@ -620,6 +563,7 @@ const fetchHomeChartData = async () => {
 watch([statistics.loading, statistics.metrics], fetchHomeChartData, { immediate: true })
 let historyTimer: ReturnType<typeof setInterval> | undefined
 onMounted(() => {
+  void fetchHomeAlarms()
   historyTimer = setInterval(fetchHomeChartData, 60_000)
 })
 
@@ -631,21 +575,6 @@ onUnmounted(() => {
   alarmRequestVersion += 1
   if (historyTimer) clearInterval(historyTimer)
 })
-
-// Carousel引用
-const carouselRef = ref()
-
-// 切换到上一张
-const handlePrev = () => {
-  carouselRef.value?.prev()
-}
-
-// 切换到下一张
-const handleNext = () => {
-  console.log('next')
-
-  carouselRef.value?.next()
-}
 </script>
 
 <style scoped lang="scss">
@@ -662,26 +591,21 @@ const handleNext = () => {
   position: relative;
   width: 100%;
   height: 100%;
+
+  /* 首页模块卡片保留原有观感：蓝色渐变底 + 灰蓝渐变描边 + 白色内发光。
+   * 全局 --vt-* 已统一为 Figma「EMS V1.3」的 bg/glass + border/color/soft，
+   * 首页维持设计稿之外的历史样式，故在此局部覆盖（变量继承到子组件的 .vt-module-panel）。 */
+  --vt-bg-module: linear-gradient(90deg, rgba(0, 53, 162, 0.15), rgba(4, 20, 42, 0));
+  --vt-border-module: linear-gradient(90deg, rgba(199, 199, 199, 0.4), rgba(0, 53, 162, 0.58));
+  --vt-shadow-module: inset 0 0 16px rgba(255, 255, 255, 0.25);
   display: flex;
   justify-content: space-between;
   z-index: 2;
 
-  &::before {
-    content: '';
-    position: absolute;
-    top: -0.2rem;
-    left: -0.2rem;
-    width: calc(100% + 0.4rem);
-    height: calc(100% + 0.4rem);
-    background: url('@/assets/images/home-bg.png') no-repeat center center;
-    background-size: 100% 100%;
-    z-index: 1;
-  }
-
   .home-left {
     position: relative;
     z-index: 2;
-    width: calc(100% - 3.9rem);
+    flex: 1 1 0;
     height: 100%;
     min-width: 0;
     min-height: 0;
@@ -693,9 +617,9 @@ const handleNext = () => {
     .home-left-top {
       width: 100%;
       height: 0.8rem;
-      padding-top: 0.1rem;
-      display: flex;
-      justify-content: space-between;
+      padding-top: 0.2rem;
+      display: grid;
+      grid-template-columns: repeat(3, 27%) minmax(0, 1fr);
       z-index: 1;
 
       .home-left-top-item {
@@ -742,7 +666,8 @@ const handleNext = () => {
     position: relative;
     z-index: 2;
 
-    width: 3.7rem;
+    width: 3.6rem;
+    flex: none;
     height: 100%;
     min-width: 0;
     min-height: 0;
@@ -760,7 +685,7 @@ const handleNext = () => {
       .home-stationList {
         height: 100%;
         min-height: 0;
-        padding-top: 0.2rem;
+        padding-top: 0.08rem;
         display: flex;
         flex-direction: column;
         overflow: hidden;
@@ -788,74 +713,6 @@ const handleNext = () => {
       height: 28.27%;
       min-height: 0;
       overflow: hidden;
-
-      .home-decice-Carousel {
-        height: 100%;
-        width: 100%;
-        min-height: 0;
-        overflow: hidden;
-
-        .home-decice-Carousel-item {
-          height: 100%;
-          width: 100%;
-          display: flex;
-          flex-direction: column;
-          align-items: center;
-          justify-content: center;
-
-          .home-deviceValue {
-            width: 100%;
-            padding: 0.15rem 0;
-            margin-bottom: 0.2rem;
-            border-bottom: 0.01rem dashed var(--vt-border-color-dashed);
-            display: flex;
-            justify-content: space-between;
-
-            .home-deviceValue-item {
-              width: 50%;
-              display: flex;
-              align-items: flex-end;
-              justify-content: center;
-              font-size: 0.16rem;
-              font-weight: 400;
-              color: rgba(255, 255, 255, 0.6);
-              height: 0.16rem;
-
-              .deviceValue-item-title {
-                font-size: 0.16rem;
-                font-weight: 600;
-                margin-right: 0.09rem;
-              }
-
-              .deviceValue-item-value {
-                font-size: 0.22rem;
-                font-weight: 700;
-                color: var(--vt-text-primary);
-                line-height: 0.26rem;
-              }
-
-              .deviceValue-item-unit {
-                font-size: 0.14rem;
-                font-weight: 400;
-              }
-            }
-          }
-
-          img {
-            width: 1.2rem;
-            height: 0.73rem;
-            object-fit: contain;
-            margin-bottom: 0.05rem;
-          }
-
-          .item-name {
-            font-size: 0.18rem;
-            font-weight: 500;
-            line-height: 100%;
-            letter-spacing: 0%;
-          }
-        }
-      }
     }
 
     .home-alarms {
@@ -911,16 +768,18 @@ const handleNext = () => {
 
         .home-alarmsItem {
           min-height: 0.6rem;
-          border-bottom: 0.01rem solid rgba(255, 255, 255, 0.2);
+          border-bottom: 0.01rem dashed var(--vt-border-color-dashed);
           display: grid;
-          grid-template-columns: 0.4rem 0.46rem minmax(0, 1fr);
+          /* 设备名 0.9rem，可容纳 Diesel Generator / PV Group 等两行完整名称。 */
+          grid-template-columns: 0.9rem 0.46rem minmax(0, 1fr);
           column-gap: 0.1rem;
           align-items: center;
 
           .alarms__item-name {
+            min-width: 0;
             font-size: 0.16rem;
             font-weight: 700;
-            line-height: 0.16rem;
+            line-height: 0.2rem;
             overflow: hidden;
             word-break: break-word;
             display: -webkit-box;
@@ -945,62 +804,9 @@ const handleNext = () => {
             -webkit-box-orient: vertical;
             -webkit-line-clamp: 2;
           }
-
-
         }
       }
     }
   }
-}
-
-:deep(.home-device-carousel.el-carousel),
-:deep(.home-device-carousel .el-carousel__container),
-:deep(.home-device-carousel__item.el-carousel__item) {
-  height: 100%;
-  min-height: 0;
-}
-
-:deep(.home-device-carousel__item.el-carousel__item) {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-// 自定义carousel控制按钮样式
-.custom-carousel-controls {
-  width: 100%;
-  height: 0.32rem;
-  position: absolute;
-  top: 50%;
-  left: 0;
-  right: 0;
-  transform: translateY(-50%);
-  z-index: 999;
-}
-
-.custom-arrow {
-  position: absolute;
-  width: 0.32rem;
-  height: 0.32rem;
-  cursor: pointer;
-
-  img {
-    width: 0.32rem;
-    height: 0.32rem;
-    object-fit: contain;
-  }
-
-  // &:hover {
-  //   background-color: rgba(84, 98, 140, 1);
-  // }
-}
-
-.custom-arrow-left {
-  left: 0.1rem;
-}
-
-.custom-arrow-right {
-  right: 0.1rem;
 }
 </style>

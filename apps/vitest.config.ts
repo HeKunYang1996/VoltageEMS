@@ -30,8 +30,6 @@ export default defineConfig(async (env) => {
             'src/**/*.test.{js,ts}',
             'src/**/*.spec.{js,ts}',
             'src/main.ts',
-            // HTTP 客户端封装 — 通过 API 测试隐式覆盖，单独测试意义不大
-            'src/utils/request.ts',
             // 拖拽 / 布局 UI 工具 — 依赖真实 DOM 交互，不适合单测
             'src/utils/useDnd.ts',
             'src/utils/useLayout.ts',

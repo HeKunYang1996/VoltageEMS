@@ -198,4 +198,16 @@ describe('ruleHistoryDisplay', () => {
       }),
     ).toContain('Δ=12.50')
   })
+
+  it('formats the yearly period and its initial zero delta', () => {
+    expect(
+      formatPeriodDeltaDetail({
+        node_id: 'n1',
+        label: 'Period Delta',
+        node_kind: 'periodDelta',
+        period: 'yearly',
+        delta: 0,
+      }),
+    ).toBe('年: - → -, Δ=0')
+  })
 })

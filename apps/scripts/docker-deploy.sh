@@ -241,10 +241,12 @@ echo "Remote container started: $IMAGE (host network, http://127.0.0.1:8080)"
 REMOTE_SCRIPT
             ok "远程部署完成"
         else
+            # macOS 自带 bash 3.2 不支持 ${VAR^^}
+            ARCH_UPPER=$(printf '%s' "$PLATFORM_ARCH" | tr '[:lower:]' '[:upper:]')
             echo ""
-            echo -e "${GRAY}将镜像部署到 ${PLATFORM_ARCH^^} 服务器：${NC}"
-            echo -e "${GRAY}  scp ${EXPORT_TAR} root@<${PLATFORM_ARCH^^}_HOST>:/tmp/${NC}"
-            echo -e "${GRAY}  ssh root@<${PLATFORM_ARCH^^}_HOST> 'docker load -i ${REMOTE_TAR} && docker run -d --name ${CONTAINER_NAME} -p ${HOST_PORT}:8080 ${FULL_IMAGE}'${NC}"
+            echo -e "${GRAY}将镜像部署到 ${ARCH_UPPER} 服务器：${NC}"
+            echo -e "${GRAY}  scp ${EXPORT_TAR} root@<${ARCH_UPPER}_HOST>:/tmp/${NC}"
+            echo -e "${GRAY}  ssh root@<${ARCH_UPPER}_HOST> 'docker load -i ${REMOTE_TAR} && docker run -d --name ${CONTAINER_NAME} -p ${HOST_PORT}:8080 ${FULL_IMAGE}'${NC}"
         fi
         ;;
     push)

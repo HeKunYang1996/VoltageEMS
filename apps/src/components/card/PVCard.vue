@@ -50,21 +50,14 @@ const props = defineProps({
 .card {
   width: 100%;
   height: 100%;
-  background-color: rgba(84, 98, 140, 0.2);
+  background-color: var(--vt-card-bg-soft);
   padding: 0.2rem;
   display: flex;
   align-items: center;
   border: 0.01rem solid;
 
-  border-image: linear-gradient(
-      116.72deg,
-      rgba(148, 166, 197, 0.3) 2.77%,
-      rgba(148, 166, 197, 0) 32.16%,
-      rgba(148, 166, 197, 0.103266) 72.59%,
-      rgba(148, 166, 197, 0.3) 98.99%
-    )
-    1;
-  backdrop-filter: blur(0.1rem);
+  border-image: var(--vt-card-soft-border-gradient) 1;
+  backdrop-filter: var(--vt-card-soft-blur);
 
   .card__container {
     display: flex;
@@ -127,7 +120,7 @@ const props = defineProps({
           .card__right-unit {
             font-size: 0.12rem;
             line-height: 0.16rem;
-            color: rgba(255, 255, 255, 0.6);
+            color: var(--vt-card-title-color);
           }
         }
       }

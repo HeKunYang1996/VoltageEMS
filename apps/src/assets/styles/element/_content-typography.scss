@@ -1,0 +1,7 @@
+// VoltageEMS base reset gives paragraphs/lists the base font size. Scope that
+// contract to Element Plus content so another app reset does not change it.
+// :where keeps component-specific or business typography overrides stronger.
+:where(.el-dialog, .el-drawer, .el-message-box, .el-notification, .el-collapse, .el-popover)
+  :where(p, ul, ol) {
+  font-size: var(--vt-font-size-base);
+}

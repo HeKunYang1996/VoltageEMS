@@ -14,10 +14,11 @@ describe('Dynamic Routes', () => {
     expect(homeRoute?.meta?.title).toBe('Home')
   })
 
-  it('should contain devices route with children', () => {
+  it('opens one device center and redirects old device links to it', () => {
     const devicesRoute = dynamicRoutes.find((route) => route.path === '/devices')
     expect(devicesRoute).toBeDefined()
-    expect(devicesRoute?.meta?.isSubMenu).toBe(true)
+    expect(devicesRoute?.meta?.isSubMenu).toBe(false)
+    expect(devicesRoute?.meta?.title).toBe('Device')
     expect(devicesRoute?.children).toBeDefined()
     expect(devicesRoute?.children?.length).toBeGreaterThan(0)
   })
@@ -35,8 +36,12 @@ describe('Dynamic Routes', () => {
     expect(controlRoute?.meta?.title).toBe('Control')
     expect(controlRoute?.meta?.isSubMenu).toBe(true)
     expect(controlRoute?.redirect).toBe('/control/historyRecords')
-    expect(controlRoute?.children?.some((child) => child.name === 'controlHistoryRecords')).toBe(true)
-    expect(controlRoute?.children?.find((child) => child.name === 'controlHistoryRecords')?.meta?.title).toBe('History Records')
+    expect(controlRoute?.children?.some((child) => child.name === 'controlHistoryRecords')).toBe(
+      true,
+    )
+    expect(
+      controlRoute?.children?.find((child) => child.name === 'controlHistoryRecords')?.meta?.title,
+    ).toBe('History Records')
   })
 
   it('should contain statistics route', () => {

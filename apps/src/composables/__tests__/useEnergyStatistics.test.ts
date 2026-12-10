@@ -10,19 +10,32 @@ import { statisticRequests } from '@/utils/energyStatistics'
 const mocks = vi.hoisted(() => ({ topology: vi.fn(), measurements: vi.fn(), subscribe: vi.fn() }))
 vi.mock('@/stores/deviceTopology', () => ({ useDeviceTopologyStore: mocks.topology }))
 vi.mock('@/composables/useTopologySubscribe', () => ({ default: mocks.subscribe }))
-vi.mock('@/composables/useInstanceMeasurements', () => ({ useInstanceMeasurements: mocks.measurements }))
+vi.mock('@/composables/useInstanceMeasurements', () => ({
+  useInstanceMeasurements: mocks.measurements,
+}))
 function productPoints(name: string): InstanceMeasurementItem[] {
-  const data = JSON.parse(readFileSync(resolve(dirname(fileURLToPath(import.meta.url)),
-    '../../../../libs/voltage-model/src/products', `${name}.json`), 'utf8'))
+  const data = JSON.parse(
+    readFileSync(
+      resolve(
+        dirname(fileURLToPath(import.meta.url)),
+        '../../../../libs/voltage-model/src/products',
+        `${name}.json`,
+      ),
+      'utf8',
+    ),
+  )
   return data.M.map((point: { id: number; name: string; unit?: string }) => ({
-    measurement_id: point.id, name: point.name, unit: point.unit ?? '',
+    measurement_id: point.id,
+    name: point.name,
+    unit: point.unit ?? '',
   }))
 }
 
 describe('selected product statistics contract', () => {
   const state = reactive({
     selectedPvGroup: { relatedInstanceIds: [1], relatedProductName: 'AC_Inverter' },
-    selectedBatterySystem: { primaryInstanceIds: [2] }, selectedDieselId: 3,
+    selectedBatterySystem: { primaryInstanceIds: [2] },
+    selectedDieselId: 3,
     getLogicalDeviceInstanceIds: () => [4],
   })
   beforeEach(() => {
@@ -32,8 +45,17 @@ describe('selected product statistics contract', () => {
     mocks.measurements.mockImplementation((getId: () => number | undefined) => ({
       measurements: computed(() => {
         const id = getId()
-        return id === undefined ? [] : productPoints(id === 1 ? state.selectedPvGroup.relatedProductName
-          : id === 2 ? 'Battery' : id === 3 ? 'Diesel' : 'Meter')
+        return id === undefined
+          ? []
+          : productPoints(
+              id === 1
+                ? state.selectedPvGroup.relatedProductName
+                : id === 2
+                  ? 'Battery'
+                  : id === 3
+                    ? 'Diesel'
+                    : 'Meter',
+            )
       }),
       values: computed(() => ({ 1: 10, 2: 22, 5: 4, 6: 0, 9: 999 })),
       loading: ref(false),
@@ -43,7 +65,8 @@ describe('selected product statistics contract', () => {
 
   it('uses AC total power/energy, Battery net power/SOC and Meter cumulative energy', () => {
     const result = useEnergyStatistics()
-    const ids = (name: keyof typeof result.metrics.value) => result.metrics.value[name]?.terms.map((p) => p.pointId)
+    const ids = (name: keyof typeof result.metrics.value) =>
+      result.metrics.value[name]?.terms.map((p) => p.pointId)
     expect(ids('pvPower')).toEqual(['1'])
     expect(ids('pvEnergy')).toEqual(['17'])
     expect(ids('essPower')).toEqual(['6', '5'])
@@ -79,7 +102,9 @@ describe('selected product statistics contract', () => {
   it('waits until every selected device point table has finished loading', () => {
     const result = useEnergyStatistics()
     const sources = mocks.measurements.mock.results.map((call) => call.value)
-    sources.forEach((source) => { source.loading.value = true })
+    sources.forEach((source) => {
+      source.loading.value = true
+    })
     expect(result.loading.value).toBe(true)
     sources.forEach((source, index) => {
       source.loading.value = false
@@ -89,11 +114,16 @@ describe('selected product statistics contract', () => {
 
   it('forwards combined live updates to the selected device measurement handlers', () => {
     useEnergyStatistics()
-    const update = { source: 'inst', channel_id: 1, data_type: 'M', values: { 1: 25 }, ts: { 1: 1 } }
+    const update = {
+      source: 'inst',
+      channel_id: 1,
+      data_type: 'M',
+      values: { 1: 25 },
+      ts: { 1: 1 },
+    }
     mocks.subscribe.mock.calls[0][2].onBatchDataUpdate({ updates: [update] })
     mocks.measurements.mock.results.forEach((result) => {
       expect(result.value.applyUpdate).toHaveBeenCalledWith(update)
     })
   })
-
 })

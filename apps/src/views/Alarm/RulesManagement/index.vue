@@ -3,21 +3,35 @@
     <LoadingBg :loading="loading">
       <div class="rule-management__header vt-toolbar">
         <div class="rule-management__toolbar-left vt-toolbar__left" ref="levelSelectRef">
-          <el-form :model="filters" :inline="true" class="test-form rule-management__toolbar-form vt-toolbar-form">
+          <el-form
+            :model="filters"
+            :inline="true"
+            class="test-form rule-management__toolbar-form vt-toolbar-form"
+          >
             <el-form-item label="Keyword:">
               <el-input v-model="filters.keyword" placeholder="Please enter keyword" />
             </el-form-item>
             <el-form-item label="Alarm Level:">
-            <el-select v-model="filters.warning_level" fit-input-width placeholder="Please select level" clearable
-                :append-to="levelSelectRef">
+              <el-select
+                v-model="filters.warning_level"
+                fit-input-width
+                placeholder="Please select level"
+                clearable
+                :append-to="levelSelectRef"
+              >
                 <el-option label="Critical Alarm" :value="1" />
                 <el-option label="Warning Alarm" :value="2" />
                 <el-option label="Info Alarm" :value="3" />
               </el-select>
             </el-form-item>
             <el-form-item label="Enabled:">
-            <el-select v-model="filters.enabled" fit-input-width placeholder="Please select enabled" clearable
-                :append-to="levelSelectRef">
+              <el-select
+                v-model="filters.enabled"
+                fit-input-width
+                placeholder="Please select enabled"
+                clearable
+                :append-to="levelSelectRef"
+              >
                 <el-option label="Enabled" :value="true" />
                 <el-option label="Disabled" :value="false" />
               </el-select>
@@ -25,32 +39,66 @@
           </el-form>
         </div>
         <div class="rule-management__toolbar-right vt-toolbar__right">
-          <IconButton type="warning" :icon="tableRefreshIcon" text="Reload" custom-class="rule-management__btn"
-            @click="reloadFilters" />
-          <IconButton type="primary" :icon="tableSearchIcon" text="Search" custom-class="rule-management__btn"
-            @click="fetchTableData(true)" />
-          <IconButton v-permission="'engineer'" type="primary" :icon="userAddIcon" text="New rule"
-            custom-class="rule-management__btn" @click="handleAddUser" />
+          <IconButton
+            type="warning"
+            :icon="tableRefreshIcon"
+            text="Reload"
+            custom-class="rule-management__btn"
+            @click="reloadFilters"
+          />
+          <IconButton
+            type="primary"
+            :icon="tableSearchIcon"
+            text="Search"
+            custom-class="rule-management__btn"
+            @click="fetchTableData(true)"
+          />
+          <IconButton
+            v-permission="'engineer'"
+            type="primary"
+            :icon="userAddIcon"
+            text="New rule"
+            custom-class="rule-management__btn"
+            @click="handleAddUser"
+          />
         </div>
       </div>
       <div class="rule-management__table vt-table-shell">
-        <el-table :data="tableData" class="rule-management__table-content vt-table-content" align="left">
+        <el-table
+          v-table-overflow
+          height="100%"
+          :data="tableData"
+          class="rule-management__table-content vt-table-content"
+          align="left"
+        >
           <!-- <el-table-column prop="id" label="ID" class-name="table-ellipsis" width="80" /> -->
-          <el-table-column prop="rule_name" label="Rule Name" class-name="table-ellipsis" min-width="120" />
+          <el-table-column
+            prop="rule_name"
+            label="Rule Name"
+            class-name="table-ellipsis"
+            min-width="120"
+          />
           <el-table-column prop="warning_level" label="Alarm Level">
             <template #default="{ row }">
-              <span class="rule-management__table-level-text" :class="`alarm-level--${row.warning_level}`">
+              <span
+                class="rule-management__table-level-text"
+                :class="`alarm-level--${row.warning_level}`"
+              >
                 {{ warningLevelText[row.warning_level as 1 | 2 | 3] || '-' }}
               </span>
             </template>
           </el-table-column>
-          <el-table-column prop="monitor_data" label="Monitor Data"  show-overflow-tooltip min-width="100">
+          <el-table-column
+            prop="monitor_data"
+            label="Monitor Data"
+            show-overflow-tooltip
+            min-width="100"
+          >
             <template #default="{ row }">
               <span class="table-ellipsis__text vt-ellipsis">{{ formatMonitorData(row) }}</span>
             </template>
           </el-table-column>
-          <el-table-column prop="condition" label="Condition" show-overflow-tooltip
-            min-width="80">
+          <el-table-column prop="condition" label="Condition" show-overflow-tooltip min-width="80">
             <template #default="{ row }">
               <span class="table-ellipsis__text vt-ellipsis">{{ formatCondition(row) }}</span>
             </template>
@@ -60,17 +108,27 @@
             {{ Array.isArray(row.notification) ? row.notification.join(', ') : row.notification }}
           </template>
         </el-table-column> -->
-          <el-table-column prop="description" label="Description" show-overflow-tooltip class-name="table-ellipsis"
-            min-width="120">
+          <el-table-column
+            prop="description"
+            label="Description"
+            show-overflow-tooltip
+            class-name="table-ellipsis"
+            min-width="120"
+          >
             <template #default="{ row }">
               <span class="table-ellipsis__text vt-ellipsis">{{ row.description || '-' }}</span>
             </template>
           </el-table-column>
-          <el-table-column prop="created_at" label="Created At" class-name="table-ellipsis" min-width="120">
+          <el-table-column
+            prop="created_at"
+            label="Created At"
+            class-name="table-ellipsis"
+            min-width="120"
+          >
             <template #default="{ row }">
               <span class="table-ellipsis__text vt-ellipsis">{{
                 formatDateTime(row.created_at)
-                }}</span>
+              }}</span>
             </template>
           </el-table-column>
           <el-table-column prop="enabled" label="Enabled" min-width="80">
@@ -86,7 +144,12 @@
               </span>
             </template>
           </el-table-column>
-          <el-table-column label="Operation" fixed="right" v-permission="'engineer'" min-width="120">
+          <el-table-column
+            label="Operation"
+            fixed="right"
+            v-permission="'engineer'"
+            min-width="120"
+          >
             <template #default="{ row }">
               <div class="rule-management__operation">
                 <div class="rule-management__operation-item" @click="handleEdit(row)">
@@ -117,7 +180,11 @@
         </div>
       </div>
     </LoadingBg>
-    <RulesOperationForm ref="rulesOperationFormRef" @submit="fetchTableData(true)" @cancel="handleRuleCancel" />
+    <RulesOperationForm
+      ref="rulesOperationFormRef"
+      @submit="fetchTableData(true)"
+      @cancel="handleRuleCancel"
+    />
   </div>
 </template>
 
@@ -253,7 +320,6 @@ const handleRuleCancel = () => {
   .rule-management__header {
     .rule-management__toolbar-left {
       position: relative;
-
     }
 
     .rule-management__toolbar-right {

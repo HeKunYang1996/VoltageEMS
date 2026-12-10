@@ -4,10 +4,10 @@
   // Keep vertical rhythm on td; horizontal padding stays on .cell so it matches
   // Element Plus show-overflow-tooltip (it sets .cell width = column width).
   padding: var(--vt-table-cell-padding-y) 0;
-  font-size: 0.14rem;
+  font-size: 14px;
   line-height: var(--vt-table-cell-line-height);
   border: none;
-  border-bottom: 0.01rem solid rgba(255, 255, 255, 0.1);
+  border-bottom: 1px solid var(--vt-bg-hover);
 }
 
 @mixin vt-table-cell-inner {

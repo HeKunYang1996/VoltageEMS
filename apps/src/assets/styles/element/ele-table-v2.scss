@@ -9,13 +9,13 @@
   background-color: transparent;
 
   &::-webkit-scrollbar {
-    width: 0.06rem;
-    height: 0.06rem;
+    width: 6px;
+    height: 6px;
   }
 
   &::-webkit-scrollbar-thumb {
     background: rgba(255, 255, 255, 0.18);
-    border-radius: 0.03rem;
+    border-radius: 3px;
   }
 
   &::-webkit-scrollbar-track {
@@ -35,7 +35,7 @@
       @include table-row.vt-table-cell-shell;
       padding-left: var(--vt-table-cell-padding-x);
       padding-right: var(--vt-table-cell-padding-x);
-      color: rgba(255, 255, 255, 0.6);
+      color: var(--vt-white-60);
       font-weight: 400;
       background: transparent;
 
@@ -84,12 +84,10 @@
 
     .el-table-v2__empty-text {
       color: var(--vt-text-empty);
-      font-size: 0.14rem;
+      font-size: 14px;
     }
   }
 }
-
-
 
 // --- Transparent helpers ---
 .el-table-v2__main,

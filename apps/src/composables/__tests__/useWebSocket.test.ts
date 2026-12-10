@@ -184,5 +184,4 @@ describe('composables/useWebSocket.ts', () => {
 
     wrapper.unmount()
   })
-
 })

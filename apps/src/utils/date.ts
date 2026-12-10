@@ -30,7 +30,9 @@ export const getRecentWeekRange = () => getRecentDaysRange(7)
 
 const isNumericString = (value: string) => /^-?\d+(\.\d+)?$/.test(value.trim())
 
-export const toDateFromTimestamp = (value: number | string | Date | null | undefined): Date | null => {
+export const toDateFromTimestamp = (
+  value: number | string | Date | null | undefined,
+): Date | null => {
   if (value === null || value === undefined || value === '') return null
   if (value instanceof Date) return isNaN(value.getTime()) ? null : value
 

@@ -1,7 +1,7 @@
 import type { InstanceMeasurementItem } from '@/types/deviceConfiguration'
 
-export function productDisplayName(productName: string): string {
-  return productName.replace(/_/g, ' ')
+export function productDisplayName(productName: string, displayName?: string | null): string {
+  return displayName?.trim() || productName.replace(/_/g, ' ')
 }
 
 // Resolve IDs from the actual instance definition instead of sharing point numbers
@@ -28,5 +28,6 @@ export function selectMeasurements(
 }
 
 export function pvOverviewMeasurements(productName: string, measurements: InstanceMeasurementItem[]) {
-  return selectMeasurements(measurements, PV_OVERVIEW_MEASUREMENTS[productName] ?? [])
+  const baseName = productName.replace(/^(Single|Three)_Phase_/, '')
+  return selectMeasurements(measurements, PV_OVERVIEW_MEASUREMENTS[baseName] ?? [])
 }

@@ -104,7 +104,7 @@ export const formatCalculationDetail = (item: RuleHistoryCalculationDetail): str
 }
 
 export const formatPeriodDeltaDetail = (step: RuleHistoryDisplayStep): string => {
-  const period = step.period || '-'
+  const period = step.period === 'yearly' ? '年' : step.period || '-'
   const input = formatPointSnapshot(step.input)
   const output = formatPointSnapshot(step.output)
   const delta = formatOptionalNumber(step.delta)

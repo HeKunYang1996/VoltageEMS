@@ -2,12 +2,12 @@
   <div class="doughnut-chart">
     <div class="doughnut-chart-container" ref="chartRef"></div>
     <div v-if="showToolbox" class="doughnut-chart-toolbox">
-      <div v-if="showFullScreen" class="doughnut-chart-toolbox-item" @click="handleFullScreen">
+      <div v-if="showFullScreen" class="doughnut-chart-toolbox-item" role="button" tabindex="0" aria-label="Enlarge chart" title="Enlarge chart" @keydown.enter="handleFullScreen" @keydown.space.prevent="handleFullScreen" @click="handleFullScreen">
         <el-icon>
           <ZoomIn />
         </el-icon>
       </div>
-      <div v-if="showDownload" class="doughnut-chart-toolbox-item" @click="handleExport">
+      <div v-if="showDownload" class="doughnut-chart-toolbox-item" role="button" tabindex="0" aria-label="Download chart data" title="Download chart data" @keydown.enter="handleExport" @keydown.space.prevent="handleExport" @click="handleExport">
         <el-icon>
           <Download />
         </el-icon>
@@ -35,30 +35,16 @@ import * as echarts from 'echarts/core'
 import { PieChart } from 'echarts/charts'
 import { TooltipComponent, LegendComponent, TitleComponent } from 'echarts/components'
 import { SVGRenderer } from 'echarts/renderers'
-import { useGlobalStore } from '@/stores/global'
 import FullSceenDialog from '@/components/dialog/fullSceenDialog.vue'
 import { ZoomIn, Download } from '@element-plus/icons-vue'
 import * as XLSX from 'xlsx'
 import { pxToResponsive } from '@/utils/responsive'
+import { chartText, chartNumber } from '@/utils/chartText'
+import { resolveGridConfig, type GridConfig } from '@/utils/chartGrid'
+import { useEChart } from '@/composables/useEChart'
+import { chartTheme } from '@/utils/cssVar'
 
-const fullScreenDialogRef = ref()
-const fullScreenChartRef = ref<HTMLDivElement | null>(null)
-const globalStore = useGlobalStore()
-let fullScreenChartInstance: echarts.ECharts | null = null
-
-// 监听侧边栏折叠状态变化
-watch(
-  () => globalStore.isCollapse,
-  () => {
-    // 延迟重新绘制，确保DOM更新完成
-    nextTick(() => {
-      setTimeout(() => {
-        chartInstance?.dispose()
-        initChart()
-      }, 300)
-    })
-  },
-)
+const __chartTheme = computed(() => chartTheme())
 
 echarts.use([PieChart, TooltipComponent, LegendComponent, TitleComponent, SVGRenderer])
 
@@ -70,18 +56,13 @@ interface SeriesData {
   unit?: string
 }
 
-interface GridConfig {
-  left?: number
-  right?: number
-  top?: number
-  bottom?: number
-}
-
 const props = withDefaults(
   defineProps<{
     series: SeriesData[]
     title?: string
     radius?: [string, string] // 内半径和外半径，如 ['40%', '70%']
+    labelPosition?: 'inside' | 'outside'
+    labelAlignTo?: 'none' | 'edge' | 'labelLine'
     center?: [string, string] // 圆心位置，如 ['50%', '50%']
     // Grid配置参数
     gridConfig?: GridConfig
@@ -111,9 +92,6 @@ const props = withDefaults(
   },
 )
 
-const chartRef = ref<HTMLDivElement | null>(null)
-let chartInstance: echarts.ECharts | null = null
-
 // 通用tooltip formatter，支持自定义大小
 function customTooltipFormatter(
   params: any,
@@ -127,10 +105,10 @@ function customTooltipFormatter(
   },
 ) {
   const { width, fontSize, itemFontSize, itemLineHeight, dotSize, gap } = sizeConfig
-  const name = params.name ?? ''
-  const value = params.value || 0
-  const percent = params.percent || 0
-  const unit = params.data.unit ? ' ' + params.data.unit : ''
+  const name = chartText(params.name)
+  const value = chartNumber(params.value)
+  const percent = chartNumber(params.percent)
+  const unit = params.data.unit ? ' ' + chartText(params.data.unit) : ''
   const html = `
     <div style="
       max-width:${width}px;
@@ -189,19 +167,7 @@ function customTooltipFormatter(
 }
 
 function getGridConfig(isFullScreen: boolean) {
-  return isFullScreen
-    ? {
-        left: pxToResponsive(props.fullScreenGridConfig.left || 50),
-        right: pxToResponsive(props.fullScreenGridConfig.right || 50),
-        top: pxToResponsive(props.fullScreenGridConfig.top || 80),
-        bottom: pxToResponsive(props.fullScreenGridConfig.bottom || 50),
-      }
-    : {
-        left: pxToResponsive(props.gridConfig.left || 0),
-        right: pxToResponsive(props.gridConfig.right || 0),
-        top: pxToResponsive(props.gridConfig.top || 100),
-        bottom: pxToResponsive(props.gridConfig.bottom || 0),
-      }
+  return resolveGridConfig(isFullScreen, props.gridConfig, props.fullScreenGridConfig)
 }
 // 统一生成option的方法
 function getChartOption({ isFullScreen = false }: { isFullScreen?: boolean }) {
@@ -240,7 +206,7 @@ function getChartOption({ isFullScreen = false }: { isFullScreen?: boolean }) {
         itemHeight: pxToResponsive(20),
         itemGap: pxToResponsive(40),
         textStyle: {
-          color: 'rgba(255, 255, 255, 0.6)',
+          color: __chartTheme.value.textSecondary,
           fontSize: pxToResponsive(18),
           fontFamily: 'Arimo',
           fontWeight: 400,
@@ -257,7 +223,7 @@ function getChartOption({ isFullScreen = false }: { isFullScreen?: boolean }) {
         itemHeight: pxToResponsive(12),
         itemGap: pxToResponsive(25),
         textStyle: {
-          color: 'rgba(255, 255, 255, 0.6)',
+          color: __chartTheme.value.textSecondary,
           fontSize: pxToResponsive(12),
           fontFamily: 'Arimo',
           fontWeight: 400,
@@ -272,8 +238,8 @@ function getChartOption({ isFullScreen = false }: { isFullScreen?: boolean }) {
     ? {
         trigger: 'item',
         confine: true,
-        backgroundColor: '#3f4f75',
-        borderColor: 'rgba(255,255,255,0.12)',
+        backgroundColor: __chartTheme.value.tooltipBg,
+        borderColor: __chartTheme.value.textFaint,
         borderWidth: pxToResponsive(2),
         padding: [pxToResponsive(30), pxToResponsive(40), pxToResponsive(30), pxToResponsive(40)],
         extraCssText: `
@@ -285,7 +251,7 @@ function getChartOption({ isFullScreen = false }: { isFullScreen?: boolean }) {
           fontFamily: 'Arimo',
           fontWeight: 400,
           fontSize: pxToResponsive(24),
-          color: 'rgba(255,255,255,0.85)',
+          color: __chartTheme.value.textMuted,
           lineHeight: pxToResponsive(32),
         },
         formatter: (params: any) => customTooltipFormatter(params, tooltipSize),
@@ -293,8 +259,8 @@ function getChartOption({ isFullScreen = false }: { isFullScreen?: boolean }) {
     : {
         trigger: 'item',
         confine: true,
-        backgroundColor: '#3f4f75',
-        borderColor: 'rgba(255,255,255,0.12)',
+        backgroundColor: __chartTheme.value.tooltipBg,
+        borderColor: __chartTheme.value.textFaint,
         borderWidth: pxToResponsive(1),
         padding: [pxToResponsive(10), pxToResponsive(16), pxToResponsive(10), pxToResponsive(16)],
         extraCssText: `
@@ -306,7 +272,7 @@ function getChartOption({ isFullScreen = false }: { isFullScreen?: boolean }) {
           fontFamily: 'Arimo',
           fontWeight: 400,
           fontSize: pxToResponsive(12),
-          color: 'rgba(255,255,255,0.85)',
+          color: __chartTheme.value.textMuted,
           lineHeight: pxToResponsive(18),
         },
         formatter: (params: any) => customTooltipFormatter(params, tooltipSize),
@@ -349,15 +315,20 @@ function getChartOption({ isFullScreen = false }: { isFullScreen?: boolean }) {
       })),
       label: {
         show: true,
-        position: 'outside',
-        formatter: '{b}\n{d}%',
+        position: props.labelPosition ?? 'outside',
+        alignTo: props.labelAlignTo ?? 'none',
+        edgeDistance: pxToResponsive(8),
+        distanceToLabelLine: props.labelAlignTo === 'edge' ? pxToResponsive(3) : 5,
+        formatter: props.labelPosition === 'inside' ? '{d}%' : '{b}\n{d}%',
         color: 'rgba(255, 255, 255, 0.8)',
         fontSize: isFullScreen ? pxToResponsive(20) : pxToResponsive(12),
         fontFamily: 'Arimo',
         fontWeight: 400,
       },
       labelLine: {
-        show: true,
+        show: props.labelPosition !== 'inside',
+        length: props.labelAlignTo === 'edge' ? pxToResponsive(8) : 15,
+        length2: props.labelAlignTo === 'edge' ? pxToResponsive(8) : 15,
         lineStyle: {
           color: 'rgba(255, 255, 255, 0.3)',
           width: isFullScreen ? pxToResponsive(2) : pxToResponsive(1),
@@ -380,7 +351,8 @@ function getChartOption({ isFullScreen = false }: { isFullScreen?: boolean }) {
     ? {
         itemSize: pxToResponsive(20),
         itemGap: pxToResponsive(26),
-        top: pxToResponsive(-10),
+        // 必须为正数：ECharts 画布会裁切超出部分，负值会让图标被切掉
+        top: pxToResponsive(8),
         right: pxToResponsive(40),
         iconStyle: {
           // color: '#fff',
@@ -398,7 +370,7 @@ function getChartOption({ isFullScreen = false }: { isFullScreen?: boolean }) {
           fontFamily: 'Arimo',
           fontWeight: 400,
           fontSize: pxToResponsive(12),
-          color: 'rgba(255,255,255,1)',
+          color: __chartTheme.value.textPrimary,
         },
         feature: {
           myDownload: {
@@ -426,34 +398,16 @@ function getChartOption({ isFullScreen = false }: { isFullScreen?: boolean }) {
   }
 }
 
-// 初始化echarts
-const initChart = () => {
-  if (!chartRef.value) return
-  if (chartInstance) {
-    chartInstance.dispose()
-  }
-  chartInstance = echarts.init(chartRef.value, undefined, { renderer: 'svg' })
-  chartInstance.setOption(getChartOption({ isFullScreen: false }))
-}
-
-// 初始化全屏图表
-const initFullScreenChart = () => {
-  if (!fullScreenChartRef.value) return
-  if (fullScreenChartInstance) {
-    fullScreenChartInstance.dispose()
-  }
-  fullScreenChartInstance = echarts.init(fullScreenChartRef.value, undefined, { renderer: 'svg' })
-  fullScreenChartInstance.setOption(getChartOption({ isFullScreen: true }))
-}
-
-const handleFullScreen = () => {
-  fullScreenDialogRef.value.dialogVisible = true
-  nextTick(() => {
-    setTimeout(() => {
-      initFullScreenChart()
-    }, 100)
-  })
-}
+// 图表实例生命周期（初始化 / resize / 全屏 / 侧边栏折叠重建）统一交给 useEChart
+const {
+  chartRef,
+  fullScreenChartRef,
+  fullScreenDialogRef,
+  initChart,
+  handleFullScreen,
+} = useEChart({
+  getOption: ({ isFullScreen }) => getChartOption({ isFullScreen }),
+})
 
 const handleExport = () => {
   // 准备导出数据
@@ -486,58 +440,13 @@ const handleExport = () => {
   XLSX.writeFile(wb, fileName)
 }
 
-// 监听侧边栏折叠状态变化
 watch(
-  () => globalStore.isCollapse,
-  () => {
-    nextTick(() => {
-      setTimeout(() => {
-        chartInstance?.dispose()
-        initChart()
-      }, 300)
-    })
-  },
-)
-
-// 监听窗口大小变化，重新调整全屏图表
-const resizeFullScreenChart = () => {
-  if (fullScreenChartInstance && fullScreenDialogRef.value.dialogVisible) {
-    setTimeout(() => {
-      fullScreenChartInstance?.setOption(getChartOption({ isFullScreen: true }), true)
-      fullScreenChartInstance?.resize()
-    }, 300)
-  }
-}
-
-const resizeChart = () => {
-  setTimeout(() => {
-    if (chartInstance) {
-      chartInstance.setOption(getChartOption({ isFullScreen: false }), true)
-      chartInstance.resize()
-    }
-  }, 300)
-}
-
-watch(
-  () => [props.series, props.title, props.radius, props.center],
+  () => [props.series, props.title, props.radius, props.center, props.labelPosition, props.labelAlignTo],
   () => {
     initChart()
   },
   { deep: true },
 )
-
-onMounted(() => {
-  initChart()
-  window.addEventListener('resize', resizeChart)
-  window.addEventListener('resize', resizeFullScreenChart)
-})
-
-onBeforeUnmount(() => {
-  window.removeEventListener('resize', resizeChart)
-  window.removeEventListener('resize', resizeFullScreenChart)
-  chartInstance?.dispose()
-  fullScreenChartInstance?.dispose()
-})
 </script>
 
 <style scoped lang="scss">

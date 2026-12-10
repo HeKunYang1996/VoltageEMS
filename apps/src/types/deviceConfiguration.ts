@@ -147,10 +147,46 @@ export interface ProductOption {
   label: string
 }
 
+/** 枚举选项：key/label 来自产品定义，value 是实例配置的设备实际值（模板中通常为空字符串）。 */
+export interface PointEnumOption {
+  key: string
+  label: string
+  value: string
+}
+
+/** 测量点展示标记，均为字符串标志（"true"/"false"）。 */
+export interface PointMeasurementAttr {
+  monitorVisible?: string
+  isDisplay?: string | boolean
+  displayGroup?: string
+  [key: string]: unknown
+}
+
+/** 点位通用的类型与枚举元数据，type 为 "enum" 时 enumData 有效。 */
+export interface PointTypeMeta {
+  type?: string
+  enumData?: PointEnumOption[]
+}
+
+/** POST /api/instances/{id}/action：value 与 enum_key 二选一。 */
+export type ExecuteActionRequest =
+  | { point_id: string; value: string | number }
+  | { point_id: string; enum_key: string | number }
+
+export interface ExecuteActionResponse {
+  message: string
+  instance_id: number
+  point_id: string
+  value: number
+}
+
 // 产品列表
 export interface ProductListItem {
   product_name: string
-  parent_name: string | null
+  displayName?: string | null
+  /** 产品分类，例如 Three_Phase_PCS 的 type 是 PCS，PV_Group 的 type 是 PV。 */
+  type?: string | null
+  parent_name?: string | null
 }
 export interface ProductListResponse {
   count: number
@@ -165,7 +201,7 @@ export interface InstancePointRouting {
   channel_point_name?: string | null
 }
 //点位信息
-export interface InstancePointItem {
+export interface InstancePointItem extends PointTypeMeta {
   name: string
   unit: string | null
   description?: string | null
@@ -177,6 +213,7 @@ export interface InstanceActionItem extends InstancePointItem {
 }
 export interface InstanceMeasurementItem extends InstancePointItem {
   measurement_id: number
+  attr?: PointMeasurementAttr | null
 }
 export interface InstancePropertyItem extends InstancePointItem {
   property_id: number

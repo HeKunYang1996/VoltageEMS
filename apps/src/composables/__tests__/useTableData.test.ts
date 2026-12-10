@@ -1,7 +1,7 @@
 import { defineComponent, h } from 'vue'
 import { mount } from '@vue/test-utils'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { useTableData } from '../useTableData'
+import { useTableData, type TableConfig } from '../useTableData'
 
 vi.mock('@/utils/request', () => ({
   Request: {
@@ -30,10 +30,10 @@ describe('useTableData', () => {
     deleteUrl: '/test/delete/{id}',
   }
 
-  const mountComposable = (onSetup?: (api: ReturnType<typeof useTableData>) => void) => {
+  const mountComposable = (onSetup?: (api: ReturnType<typeof useTableData>) => void, config: TableConfig = mockConfig) => {
     const Host = defineComponent({
       setup() {
-        const api = useTableData(mockConfig)
+        const api = useTableData(config)
         onSetup?.(api)
         return () => h('div')
       },
@@ -196,4 +196,61 @@ describe('useTableData', () => {
 
     wrapper.unmount()
   })
+  it('keeps the device scope on reload, pagination and export until explicitly cleared', async () => {
+    const { Request } = await import('@/utils/request')
+    vi.mocked(Request.get).mockResolvedValue({ success: true, code: 200, message: '', data: { list: [], total: 0 } })
+    let id: number | null = 2
+    let api!: ReturnType<typeof useTableData>
+    const wrapper = mountComposable((value) => { api = value }, {
+      ...mockConfig,
+      enableExport: true,
+      exportUrl: '/test/export',
+      fixedParams: () => id === null ? {} : { service_type: 'inst', channel_id: id },
+    })
+    api.filters.warning_level = 1
+    api.reloadFilters()
+    await Promise.resolve()
+    expect(Request.get).toHaveBeenLastCalledWith('/test/list', expect.objectContaining({
+      service_type: 'inst', channel_id: 2,
+    }))
+    expect(Request.get).toHaveBeenLastCalledWith('/test/list', expect.not.objectContaining({ warning_level: 1 }))
+    api.handlePageChange(3)
+    await Promise.resolve()
+    expect(Request.get).toHaveBeenLastCalledWith('/test/list', expect.objectContaining({ page: 3, channel_id: 2 }))
+    await api.exportData('alarms.csv')
+    expect(Request.download).toHaveBeenCalledWith('/test/export', expect.objectContaining({
+      service_type: 'inst', channel_id: 2,
+    }), 'alarms.csv')
+    id = null
+    await api.fetchTableData(true)
+    expect(Request.get).toHaveBeenLastCalledWith('/test/list', expect.not.objectContaining({ channel_id: 2 }))
+    wrapper.unmount()
+  })
+
+  it('ignores old scope responses and errors after a newer request starts', async () => {
+    const { Request } = await import('@/utils/request')
+    let finishOld!: (value: any) => void
+    let failOld!: (reason: Error) => void
+    vi.mocked(Request.get).mockImplementationOnce(() => new Promise((resolve, reject) => {
+      finishOld = resolve
+      failOld = reject
+    }))
+    let api!: ReturnType<typeof useTableData>
+    const wrapper = mountComposable((value) => { api = value })
+    vi.mocked(Request.get).mockResolvedValue({ success: true, code: 200, message: '', data: { list: [{ id: 2 }], total: 1 } })
+    await api.fetchTableData(true)
+    finishOld({ success: true, data: { list: [{ id: 99 }], total: 99 } })
+    await Promise.resolve()
+    expect(api.tableData.value).toEqual([{ id: 2 }])
+    expect(api.pagination.total).toBe(1)
+    vi.mocked(Request.get).mockImplementationOnce(() => new Promise((_resolve, reject) => { failOld = reject }))
+    const oldRequest = api.fetchTableData()
+    await api.fetchTableData(true)
+    failOld(new Error('Earlier scope was cancelled'))
+    await oldRequest
+    expect(api.tableData.value).toEqual([{ id: 2 }])
+    expect(api.loading.value).toBe(false)
+    wrapper.unmount()
+  })
+
 })
