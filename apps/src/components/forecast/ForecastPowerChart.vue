@@ -13,7 +13,7 @@ import {
   MarkAreaComponent,
 } from 'echarts/components'
 import { SVGRenderer } from 'echarts/renderers'
-import { formatForecastTime, type ForecastPoint } from '@/utils/forecastPreview'
+import { formatForecastTime, type ForecastChartPoint } from '@/utils/forecast'
 
 echarts.use([
   LineChart,
@@ -24,7 +24,7 @@ echarts.use([
   SVGRenderer,
 ])
 const props = defineProps<{
-  points: ForecastPoint[]
+  points: ForecastChartPoint[]
   timeZone: string
   boundary?: string
   description: string

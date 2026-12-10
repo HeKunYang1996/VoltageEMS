@@ -137,16 +137,7 @@ import { getCurrentAlarms } from '@/api/alarm'
 import type { CurrentAlarmData } from '@/types/alarm'
 import type { AlarmMessage } from '@/types/websocket'
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
 import wsManager from '@/utils/websocket'
-import { isSampleDataEnabled } from '@/utils/sampleData'
-import { isHomepageDemoMode } from '@/composables/useHomepageDemo'
-import {
-  buildDemoAlarms,
-  buildDemoChartData,
-  DEMO_STATION_RATINGS,
-  snapshotToPointUpdates,
-} from '@/mocks/homepageDemo'
 
 import alarmL1 from '@/assets/icons/home-alarm-L1.svg'
 import alarmL2 from '@/assets/icons/home-alarm-L2.svg'
@@ -189,11 +180,6 @@ interface PointInfo {
   imgurl?: string
 }
 const pointStore = reactive<Record<number, PointInfo>>({})
-const route = useRoute()
-const sampleMode = computed(
-  () => isHomepageDemoMode() || (isSampleDataEnabled() && route.query.data !== 'live'),
-)
-const sampleFixture = buildDemoChartData()
 
 /** 无数据时展示 '-'，有数据时限制最多三位小数 */
 function displayValue(v: string | number | null | undefined): string {
@@ -238,15 +224,19 @@ const energyDashboardList = computed<EnergyCard[]>(() =>
   }),
 )
 
-/** Rated station information is static in sample mode; live ratings await an API binding. */
+/** Station Information：id 5-7，由 homepage_batch 推送（与 Energy Card 同源）。 */
 const stationInfoList = computed<EnergyCard[]>(() =>
-  DEMO_STATION_RATINGS.map((item) => ({
-    id: item.id,
-    title: item.name,
-    icon: getIconByImgurl(item.icon),
-    value: sampleMode.value ? displayValue(item.value) : '-',
-    unit: item.unit,
-  })),
+  HOMEPAGE_POINT_IDS.stationInfo.map((id) => {
+    const p = pointStore[id]
+    const def = HOMEPAGE_POINT_DEFAULTS[id]
+    return {
+      id,
+      title: p?.name ?? def?.name,
+      icon: getIconByImgurl(p?.imgurl ?? def?.imgurl),
+      value: displayValue(p?.values),
+      unit: p?.unit ?? def?.unit,
+    }
+  }),
 )
 
 // 拓朴图数据
@@ -314,7 +304,7 @@ function applyHomepageBatch(data: {
     unit: string
     imgurl?: string
   }>
-}, sample = false) {
+}) {
   const updates = data?.updates ?? []
   // Every batch is a full snapshot. Removed points must not retain old readings.
   Object.keys(pointStore).forEach((id) => {
@@ -326,7 +316,7 @@ function applyHomepageBatch(data: {
       name: u.name,
       // A push timestamp is not a measurement timestamp. Initial SHM zeros have no sample.
       values:
-        (sample || parseSampleTimestamp(u.ts) !== null) &&
+        parseSampleTimestamp(u.ts) !== null &&
         typeof u.values === 'number' &&
         Number.isFinite(u.values)
           ? u.values
@@ -341,7 +331,7 @@ function applyHomepageBatch(data: {
 watch(
   wsManager.status,
   (status) => {
-    if (!sampleMode.value && status !== 'connected')
+    if (status !== 'connected')
       Object.keys(pointStore).forEach((id) => {
         delete pointStore[Number(id)]
       })
@@ -355,7 +345,7 @@ useWebSocket(
   },
   {
     onBatchDataUpdate: (data: any) => {
-      if (!sampleMode.value && wsManager.status.value === 'connected' && Array.isArray(data?.updates)) {
+      if (wsManager.status.value === 'connected' && Array.isArray(data?.updates)) {
         applyHomepageBatch(data)
       }
     },
@@ -413,13 +403,6 @@ const toHomeAlarm = (alarm: HomeAlarmSource): HomeAlarmItem => {
 const fetchHomeAlarms = async () => {
   const requestVersion = alarmListVersion
   const requestToken = ++alarmRequestVersion
-  if (sampleMode.value) {
-    alarmInfoList.value = buildDemoAlarms(sampleFixture.snapshot)
-    alarmLoadState.value = 'ready'
-    refreshingAlarms.value = false
-    alarmPullDistance.value = 0
-    return
-  }
   refreshingAlarms.value = true
   try {
     const response = await getCurrentAlarms({ page: 1, page_size: 8 })
@@ -446,7 +429,6 @@ const fetchHomeAlarms = async () => {
 }
 
 function handleHomeAlarm(alarm: AlarmMessage['data']) {
-  if (sampleMode.value) return
   alarmListVersion += 1
   alarmLoadState.value = 'ready'
   const id = alarm.alarm_id
@@ -481,7 +463,6 @@ const handleAlarmTouchEnd = () => {
 }
 
 watch(wsManager.status, (status) => {
-  if (sampleMode.value) return
   if (status === 'connected') fetchHomeAlarms()
   else {
     alarmListVersion += 1
@@ -519,15 +500,6 @@ let chartAbortController: AbortController | undefined
 let activeChartKey: string | undefined
 
 const fetchHomeChartData = async () => {
-  if (sampleMode.value) {
-    chartRequestToken += 1
-    chartAbortController?.abort()
-    chartXAxisData.value = sampleFixture.xAxisData
-    lineChartSeries.value = sampleFixture.lineChartSeries
-    energySeries.value = sampleFixture.energyChartSeries
-    historyState.value = 'ready'
-    return
-  }
   if (statistics.loading.value) {
     chartRequestToken += 1
     chartAbortController?.abort()
@@ -588,22 +560,10 @@ const fetchHomeChartData = async () => {
   }
 }
 
-watch([statistics.loading, statistics.metrics, sampleMode], fetchHomeChartData, { immediate: true })
-watch(
-  sampleMode,
-  (sample) => {
-    if (sample) {
-      applyHomepageBatch({ updates: snapshotToPointUpdates(sampleFixture.snapshot) }, true)
-      void fetchHomeAlarms()
-    } else {
-      Object.keys(pointStore).forEach((id) => delete pointStore[Number(id)])
-      void fetchHomeAlarms()
-    }
-  },
-  { immediate: true },
-)
+watch([statistics.loading, statistics.metrics], fetchHomeChartData, { immediate: true })
 let historyTimer: ReturnType<typeof setInterval> | undefined
 onMounted(() => {
+  void fetchHomeAlarms()
   historyTimer = setInterval(fetchHomeChartData, 60_000)
 })
 
@@ -631,6 +591,13 @@ onUnmounted(() => {
   position: relative;
   width: 100%;
   height: 100%;
+
+  /* 首页模块卡片保留原有观感：蓝色渐变底 + 灰蓝渐变描边 + 白色内发光。
+   * 全局 --vt-* 已统一为 Figma「EMS V1.3」的 bg/glass + border/color/soft，
+   * 首页维持设计稿之外的历史样式，故在此局部覆盖（变量继承到子组件的 .vt-module-panel）。 */
+  --vt-bg-module: linear-gradient(90deg, rgba(0, 53, 162, 0.15), rgba(4, 20, 42, 0));
+  --vt-border-module: linear-gradient(90deg, rgba(199, 199, 199, 0.4), rgba(0, 53, 162, 0.58));
+  --vt-shadow-module: inset 0 0 16px rgba(255, 255, 255, 0.25);
   display: flex;
   justify-content: space-between;
   z-index: 2;

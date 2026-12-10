@@ -7,6 +7,7 @@
   --vt-chrome-header-shadow: inset 0 -4px 16px var(--vt-chrome-shadow-color);
   --vt-chrome-avatar-bg: color-mix(in srgb, var(--vt-color-accent) 20%, transparent);
   --vt-chrome-padding: 20px;
+  --vt-chrome-end-padding: 30px;
   --vt-chrome-header-height: 85px;
   --vt-nav-width: 220px;
   --vt-nav-collapsed-width: 85px;
@@ -113,12 +114,14 @@
   --vt-card-title-color: color-mix(in srgb, var(--vt-text-primary) 60%, transparent);
   --vt-card-value-color: var(--vt-text-primary);
   --vt-card-unit-color: color-mix(in srgb, var(--vt-text-primary) 50%, transparent);
-  /* 通用模块卡片：以边端首页为基线，1920 画布，直角。 */
+  /* 通用模块卡片：对齐 Figma「EMS V1.3」概览卡片（bg/glass 20% + border/color/soft 1px，直角）。 */
   --vt-card-radius: 0;
   --vt-card-padding: 20px;
-  --vt-bg-module: linear-gradient(90deg, rgba(0, 53, 162, 0.15), rgba(4, 20, 42, 0));
-  --vt-border-module: linear-gradient(90deg, rgba(199, 199, 199, 0.4), rgba(0, 53, 162, 0.58));
-  --vt-shadow-module: inset 0 0 16px rgba(255, 255, 255, 0.25);
+  --vt-bg-module: var(--vt-bg-glass);
+  --vt-border-module: var(--vt-border-color-soft);
+  --vt-shadow-module: none;
+  --vt-bg-module-plain: var(--vt-bg-glass);
+  --vt-border-module-plain: var(--vt-border-color-soft);
   --vt-radius-module: var(--vt-card-radius);
   --vt-module-border-width: 1px;
 
@@ -143,6 +146,9 @@
   --vt-nav-active-bg: var(--vt-color-primary);
   --vt-float-shadow: var(--vt-shadow-base);
   --vt-float-divider: var(--vt-border-color-soft);
+  /* 浅色主题下卡片保持不透明白底，与云端 CloudEMS 同一规则。 */
+  --vt-bg-module: var(--vt-bg-panel);
+  --vt-bg-module-plain: var(--vt-bg-panel);
 }
 
 /* 通用卡片外框。业务布局、标题装饰图与交互由各端组件提供。 */
@@ -179,4 +185,34 @@
 .vt-module-panel > * {
   position: relative;
   z-index: 1;
+}
+
+/* Repeated and nested content uses the same geometry without a luminous frame. */
+.vt-module-panel.vt-module-panel--plain {
+  background: var(--vt-bg-module-plain);
+  box-shadow: inset 0 0 0 var(--vt-module-border-width) var(--vt-border-module-plain);
+}
+
+.vt-module-panel.vt-module-panel--plain::before {
+  content: none;
+}
+
+/* Enabled / Disabled switches in user management use the same semantic colors as the table. */
+.el-switch.vt-enabled-switch:not(.is-disabled) .el-switch__core {
+  background: var(--vt-color-danger);
+}
+
+.el-switch.vt-enabled-switch.is-checked:not(.is-disabled) .el-switch__core {
+  background: var(--vt-color-success);
+}
+
+.el-switch.vt-enabled-switch.is-checked .el-switch__action {
+  color: var(--vt-color-success);
+}
+
+.vt-topology-title {
+  font-family: var(--vt-font-family-base);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 20px;
 }

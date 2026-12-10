@@ -6,9 +6,7 @@ import wsManager from '@/utils/websocket'
 
 const mocks = vi.hoisted(() => ({ websocket: vi.fn(), statistics: vi.fn(), alarms: vi.fn(), history: vi.fn() }))
 vi.mock('@/composables/useWebSocket', () => ({ default: mocks.websocket }))
-vi.mock('@/utils/sampleData', () => ({ isSampleDataEnabled: () => false }))
-vi.mock('@/composables/useHomepageDemo', () => ({ isHomepageDemoMode: () => false }))
-vi.mock('vue-router', () => ({ useRoute: () => ({ query: { data: 'live' } }) }))
+vi.mock('vue-router', () => ({ useRoute: () => ({ query: {} }) }))
 
 vi.mock('@/composables/useEnergyStatistics', () => ({ useEnergyStatistics: mocks.statistics }))
 vi.mock('@/utils/websocket', async () => ({ default: { status: (await import('vue')).ref('connected') } }))

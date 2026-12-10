@@ -198,9 +198,6 @@
   /* 应用外壳背景：页面底色 + 渐变，配合 --vt-bg-home 图片使用 */
   --vt-bg-app: linear-gradient(225deg, #04142a 0%, #091e3c 100%);
 
-  /* 非首页 main 内容区：全站统一斜向品牌渐变（设备 / 告警 / 统计等共用） */
-  --vt-bg-main: linear-gradient(252.44deg, #04142a 0%, #091e3c 100%);
-
   /* 首页背景图（含光晕，1700×995） */
   --vt-bg-home: url('../images/home-background.jpg');
 

@@ -130,7 +130,6 @@
               :phases="tile.kind !== 'single' ? chartMetrics(tile) : undefined"
               :hours="hours"
               :range="historyRange"
-              :mock="mock"
             />
             <footer v-if="showFooter(footerMetric(tile))">
               <span
@@ -175,7 +174,6 @@ const props = withDefaults(
   defineProps<{
     instanceId: number
     metrics: DeviceMetric[]
-    mock: boolean
     featuredIds?: number[]
     /** Device-level sample time shown in the page header. */
     referenceTime?: number | null

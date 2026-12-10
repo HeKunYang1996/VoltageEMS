@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { energyProfileMetrics, energyProfileStack } from '../statisticsEnergyProfile'
-import { createStatisticsSample } from '../statisticsSample'
+import { createStatisticsSample } from './fixtures/statisticsFixture'
 import { resolveStatisticsRange, type EnergySource } from '../productionStatistics'
 
 describe('energy supply/use grouping', () => {
@@ -10,7 +10,7 @@ describe('energy supply/use grouping', () => {
     const metrics = energyProfileMetrics(sample.sources)
     expect(metrics.map((metric) => metric.name)).toEqual([
       'PV',
-      'Diesel',
+      'DG',
       'Load',
       'Battery charge',
       'Battery discharge',

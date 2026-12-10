@@ -119,15 +119,3 @@ export function visibleHomeDevices<T extends HomeHealthDevice>(devices: T[], lim
   return { shown: sorted.slice(0, keep), hidden: devices.length - keep }
 }
 
-const SAMPLE_TEXT: Record<DeviceConnectionStatus, string> = {
-  connected: 'Connected',
-  disconnected: 'Disconnected',
-  partial: 'Partially connected',
-}
-
-/** Deterministic illustrative states for demo/sample mode; never used for live data. */
-export function sampleConnectionState(index: number): HomeHealthDevice['connectionState'] {
-  const status: DeviceConnectionStatus =
-    index % 7 === 3 ? 'disconnected' : index % 7 === 5 ? 'partial' : 'connected'
-  return { status, text: SAMPLE_TEXT[status] }
-}

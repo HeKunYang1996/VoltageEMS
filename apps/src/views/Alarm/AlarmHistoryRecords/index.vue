@@ -188,43 +188,17 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { getAllInstances } from '@/api/devicesManagement'
 import { useAlarmHistorySource } from '@/composables/useAlarmHistorySource'
-import { createStatisticsSampleAlarms } from '@/utils/statisticsSample'
-import { isSampleDataEnabled } from '@/utils/sampleData'
 const route = useRoute()
-const sampleMode = computed(() => isSampleDataEnabled() && route.query.data === 'sample')
-const {
-  listLoader,
-  exportLoader,
-  error: sourceError,
-} = useAlarmHistorySource(() => sampleMode.value)
+const { listLoader, exportLoader, error: sourceError } = useAlarmHistorySource()
 const liveDevices = ref<Array<{ id: number; name: string }>>([])
 const deviceOptions = computed(() => {
   const devices = new Map(liveDevices.value.map((device) => [device.id, device]))
-  if (sampleMode.value) {
-    devices.clear()
-    const start = Number(route.query.start_time) * 1000,
-      end = (Number(route.query.end_time) + 1) * 1000
-    if (
-      Number.isFinite(start) &&
-      Number.isFinite(end) &&
-      end > start &&
-      end - start <= 93 * 86400000
-    ) {
-      const sample = createStatisticsSampleAlarms({ start, end, startDate: '', endDate: '' })
-      for (const row of [...sample.active, ...sample.events])
-        devices.set(row.channel_id, {
-          id: row.channel_id,
-          name: row.device_name || `Device #${row.channel_id}`,
-        })
-    }
-  }
   const id = Number(route.query.instanceId)
   if (Number.isSafeInteger(id) && id > 0 && !devices.has(id))
     devices.set(id, { id, name: String(route.query.deviceName || `Device #${id}`) })
   return [...devices.values()]
 })
 onMounted(async () => {
-  if (sampleMode.value) return
   try {
     const response = await getAllInstances()
     if (response.success)
@@ -292,12 +266,6 @@ const timeRange = computed<string[] | null>({
 
 // 閲嶇疆鏃跺悓姝ユ竻绌烘棩鏈熼€夋嫨鍣ㄦ樉绀哄€?
 const reloadFilters = () => {
-  if (sampleMode.value) {
-    filters.channel_id = null
-    filters.warning_level = null
-    void fetchTableData(true)
-    return
-  }
   _reloadFilters()
 }
 
@@ -319,7 +287,7 @@ function applyRouteScope() {
 }
 applyRouteScope()
 watch(
-  () => [route.query.instanceId, route.query.start_time, route.query.end_time, route.query.data],
+  () => [route.query.instanceId, route.query.start_time, route.query.end_time],
   () => {
     applyRouteScope()
     void fetchTableData(true)

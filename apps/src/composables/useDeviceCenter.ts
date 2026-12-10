@@ -8,17 +8,9 @@ import type {
   DeviceSnapshot,
   DeviceTopologyFlow,
 } from '@/types/deviceCenter'
-import { useRoute } from 'vue-router'
-import {
-  buildDeviceOverview,
-  devicePointAvailability,
-  normalizeProductName,
-} from '@/utils/deviceCenter'
-import { buildDeviceSample } from '@/utils/deviceCenterSample'
+import { buildDeviceOverview, devicePointAvailability, normalizeProductName } from '@/utils/deviceCenter'
 import wsManager from '@/utils/websocket'
 import useTopologySubscribe from '@/composables/useTopologySubscribe'
-import { isHomepageDemoMode } from '@/composables/useHomepageDemo'
-import { isSampleDataEnabled } from '@/utils/sampleData'
 
 const NON_DEVICE_PRODUCTS = ['station', 'environment', 'env', 'ess', 'generator']
 
@@ -39,52 +31,33 @@ export function useDeviceCenter(options: { pollInventory?: boolean } = {}) {
   let disposed = false
   let timer: ReturnType<typeof setInterval> | undefined
 
-  const route = useRoute()
-  /** Demo builds, and development unless `?data=live`, use generated readings and states. */
-  const sampleMode = computed(
-    () => isHomepageDemoMode() || (isSampleDataEnabled() && route?.query.data !== 'live'),
+  // Same topology order and filtering as the homepage, so connection states match across pages.
+  const subscriptionIds = computed(() =>
+    instances.value
+      .filter((i) => !NON_DEVICE_PRODUCTS.includes(normalizeProductName(i.product_name)))
+      .map((i) => i.instance_id),
   )
-  // Same topology order and filtering as the homepage, so sample states match across pages.
-  const sampleDevices = computed(() => {
-    const byId = new Map(instances.value.map((item) => [item.instance_id, item]))
-    const ids = [
-      ...new Set(topology.value.nodes.map((node) => node.data.instanceId).filter(Boolean)),
-    ]
-    return ids.flatMap((id) => {
-      const item = byId.get(id as number)
-      return item && !NON_DEVICE_PRODUCTS.includes(normalizeProductName(item.product_name))
-        ? [item]
-        : []
-    })
-  })
-
-  const sample = computed(() =>
-    sampleMode.value ? buildDeviceSample(sampleDevices.value, products.value, now.value) : null,
-  )
-  /** Snapshots shown to views: generated in sample mode, live WebSocket data otherwise. */
-  const displaySnapshots = computed(() => sample.value?.snapshots ?? snapshots.value)
 
   const overview = computed(() =>
     buildDeviceOverview(
       instances.value,
       topology.value,
       products.value,
-      displaySnapshots.value,
+      snapshots.value,
       now.value,
-      sample.value ? true : connected.value,
-      sample.value?.pointStates ??
-        Object.fromEntries(
-          instances.value.map((device) => [
-            device.instance_id,
-            devicePointAvailability(
-              points.value[device.instance_id],
-              snapshots.value[device.instance_id],
-              actionSnapshots.value[device.instance_id],
-              now.value,
-              connected.value,
-            ),
-          ]),
-        ),
+      connected.value,
+      Object.fromEntries(
+        instances.value.map((device) => [
+          device.instance_id,
+          devicePointAvailability(
+            points.value[device.instance_id],
+            snapshots.value[device.instance_id],
+            actionSnapshots.value[device.instance_id],
+            now.value,
+            connected.value,
+          ),
+        ]),
+      ),
     ),
   )
 
@@ -185,11 +158,6 @@ export function useDeviceCenter(options: { pollInventory?: boolean } = {}) {
     }
   }
 
-  const subscriptionIds = computed(() =>
-    instances.value
-      .filter((i) => !NON_DEVICE_PRODUCTS.includes(normalizeProductName(i.product_name)))
-      .map((i) => i.instance_id),
-  )
   function applyUpdate(batch: {
     source?: string
     data_type: string
@@ -238,7 +206,7 @@ export function useDeviceCenter(options: { pollInventory?: boolean } = {}) {
     void refresh()
     timer = setInterval(() => {
       now.value = Date.now()
-      if (++ticks % 2 === 0 && !sampleMode.value) {
+      if (++ticks % 2 === 0) {
         if (options.pollInventory) void refresh()
         else if (!loading.value) void refreshPoints()
       }
@@ -252,13 +220,12 @@ export function useDeviceCenter(options: { pollInventory?: boolean } = {}) {
   return {
     overview,
     products,
-    snapshots: displaySnapshots,
+    snapshots,
     loading,
     error,
     warning,
     connected,
     now,
     refresh,
-    sampleMode,
   }
 }

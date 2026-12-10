@@ -405,7 +405,6 @@ import {
   statisticsChange,
 } from '@/utils/statisticsIndicators'
 const {
-  sampleMode,
   period,
   day,
   month,
@@ -430,7 +429,7 @@ const {
   error: alarmError,
   incomplete: alarmIncomplete,
   refresh: refreshAlarms,
-} = useStatisticsAlarms(range, sampleMode)
+} = useStatisticsAlarms(range)
 function refreshAll() {
   refresh()
   void refreshAlarms()
@@ -444,7 +443,6 @@ function deviceAlarmsLink(device: { id: number; name: string }) {
       deviceName: device.name,
       start_time: String(Math.floor(range.value!.start / 1000)),
       end_time: String(Math.ceil(range.value!.end / 1000) - 1),
-      ...(sampleMode.value ? { data: 'sample' } : {}),
     },
   }
 }

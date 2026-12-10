@@ -9,6 +9,53 @@ import type {
   ProductListResponse,
 } from '@/types/deviceConfiguration'
 
+/**
+ * 设备中心 / 设备详情 接口契约（modsrv :6002，网关前缀 /modApi 会被去掉）
+ *
+ * 1) GET /modApi/api/station/topology
+ *    请求：无参数
+ *    响应：{ success: true, code: 200, message: "ok",
+ *            data: { flow_json: { nodes: [{ id, data: { instanceId, productName, label } }],
+ *                                 edges: [{ source, target }] } } }
+ *    说明：站点尚未配置时返回空 nodes/edges，不返回 404。
+ *
+ * 2) GET /modApi/api/instances/search?ids=1,2,3
+ *    请求：ids  逗号分隔的实例 ID（缺失的 ID 被忽略，不报错）
+ *    响应：{ success: true, code: 200, message: "ok",
+ *            data: { list: [{ instance_id, instance_name, product_name,
+ *                             properties: {...},
+ *                             points: { properties: [], measurements: [], actions: [] } }] } }
+ *
+ * 3) GET /modApi/api/products/{product_name}/points
+ *    请求：路径参数 product_name（URL 编码）
+ *    响应：{ success: true, code: 200, message: "ok",
+ *            data: { product: { product_name, displayName, type,
+ *                               measurements: [{ measurement_id, name, unit, attr }] } } }
+ *
+ * 4) GET /modApi/api/instances/{instance_id}/points
+ *    请求：路径参数 instance_id
+ *    响应：{ success: true, code: 200, message: "ok",
+ *            data: { measurements: [{ measurement_id, name, unit, attr, routing }],
+ *                    actions: [{ action_id, name, unit, enumData?, routing }],
+ *                    properties: [{ property_id, name, unit, value }] } }
+ *
+ * 5) POST /modApi/api/instances/{instance_id}/action
+ *    请求：{ action_id: number, value?: number, enum_key?: string }
+ *    响应：{ success: true, code: 200, message: "ok", data: { executed: true, ... } }
+ *    失败：422 配置错误 / 503 通道离线 → { success: false, error: { code, message } }
+ *
+ * 6) GET /comApi/api/channels/{channel_id}/status
+ *    请求：路径参数 channel_id
+ *    响应：{ success: true, code: 200, message: "ok", data: { connected: boolean } }
+ *
+ * 7) GET /alarmApi/alerts?service_type=inst&channel_id={id}&page=1&page_size=20[&warning_level=1]
+ *    响应：{ success: true, code: 200, message: "ok",
+ *            data: { list: [{ id, service_type, channel_id, rule_name, point_name,
+ *                             warning_level, current_value, unit, operator,
+ *                             threshold_value, triggered_at, status, device_name }],
+ *                    total, page, page_size } }
+ */
+
 const readConfig = { skipGlobalLoading: true, showErrorMessage: false }
 
 /** Fetch metadata only for instances explicitly bound in the saved station topology. */
@@ -47,7 +94,11 @@ export async function getOverviewTopology(): Promise<DeviceTopologyFlow> {
 
 /** Product catalog: `product_name` is the key, `displayName` the label, `type` the category. */
 export async function getProducts(): Promise<ProductListItem[]> {
-  const response = await Request.get<ProductListResponse>('/modApi/api/products', undefined, readConfig)
+  const response = await Request.get<ProductListResponse>(
+    '/modApi/api/products',
+    undefined,
+    readConfig,
+  )
   if (!response.success || !Array.isArray(response.data?.products))
     throw new Error('Product catalog unavailable.')
   return response.data.products
@@ -96,7 +147,7 @@ export async function getOverviewProduct(name: string): Promise<DeviceProduct> {
 
 /** Only enabled measurement routes participate in device communication status. */
 export async function getOverviewChannelIds(instanceId: number): Promise<number[]> {
-  const response = await Request.get<import('@/types/deviceConfiguration').InstancePointList>(
+  const response = await Request.get<InstancePointList>(
     `/modApi/api/instances/${instanceId}/points`,
     undefined,
     readConfig,
@@ -139,6 +190,7 @@ export async function getDeviceProperties(
   return response.data.properties
 }
 
+/** 当前告警记录（alarmsrv :6007）。字段与上方的 7) 契约一致。 */
 export interface DeviceAlarm {
   id: number
   service_type: string
@@ -154,6 +206,7 @@ export interface DeviceAlarm {
   operator?: string | null
   threshold_value?: number | string | null
 }
+
 export async function getDeviceAlarms(instanceId: number, page: number, warningLevel?: number) {
   const response = await Request.get<{ list: DeviceAlarm[]; total: number }>(
     '/alarmApi/alerts',

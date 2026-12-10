@@ -25,25 +25,42 @@ const metric: DeviceMetric = {
   timestamp: Date.now(),
   quality: 'fresh',
 }
-beforeEach(() => vi.clearAllMocks())
+beforeEach(() => {
+  vi.clearAllMocks()
+  // Chart inputs must stay stable across live updates; the first render already queries history.
+  vi.mocked(batchQueryHistory).mockResolvedValue({ success: true, data: { series: [] } } as never)
+})
 describe('embedded metric history', () => {
   it('keeps chart inputs stable during live telemetry updates so zoom is not reset', async () => {
+    vi.mocked(batchQueryHistory).mockResolvedValue({
+      success: true,
+      data: {
+        series: [
+          {
+            redis_key: 'inst:2:M',
+            point_id: '1',
+            data: [{ timestamp: '2026-12-09T00:00:00Z', value: 10 }],
+          },
+        ],
+      },
+    } as never)
     const wrapper = mount(MetricHistoryChart, {
-      props: { instanceId: 2, metric, hours: 24, mock: true },
+      props: { instanceId: 2, metric, hours: 24 },
     })
+    await flushPromises()
     const chart = wrapper.findComponent({ name: 'HistoryPlotStub' })
     const initial = chart.props()
     await wrapper.setProps({ metric: { ...metric, value: '12', timestamp: Date.now() + 1000 } })
     expect(chart.props('xAxiosOption')).toBe(initial.xAxiosOption)
     expect(chart.props('series')).toBe(initial.series)
     expect(chart.props('gridConfig')).toBe(initial.gridConfig)
-    expect(batchQueryHistory).not.toHaveBeenCalled()
+    expect(batchQueryHistory).toHaveBeenCalledTimes(1)
     wrapper.unmount()
   })
   it('aborts a pending real history request when its tile is closed', () => {
     vi.mocked(batchQueryHistory).mockImplementation(() => new Promise(() => {}))
     const wrapper = mount(MetricHistoryChart, {
-      props: { instanceId: 2, metric, hours: 24, mock: false },
+      props: { instanceId: 2, metric, hours: 24 },
     })
     const signal = vi.mocked(batchQueryHistory).mock.calls[0]?.[1]
     expect(signal?.aborted).toBe(false)
@@ -55,7 +72,7 @@ describe('embedded metric history', () => {
     const start = Date.parse('2026-11-02T03:15:00Z')
     const end = Date.parse('2026-11-04T07:45:00Z')
     const wrapper = mount(MetricHistoryChart, {
-      props: { instanceId: 6, metric, hours: 24, range: [start, end], mock: false },
+      props: { instanceId: 6, metric, hours: 24, range: [start, end] },
     })
     await flushPromises()
     expect(batchQueryHistory).toHaveBeenCalledWith(
@@ -74,7 +91,7 @@ describe('embedded metric history', () => {
     vi.mocked(batchQueryHistory).mockImplementation(() => new Promise(() => {}))
     const start = Date.parse('2026-11-02T00:00:00Z')
     const wrapper = mount(MetricHistoryChart, {
-      props: { instanceId: 6, metric, hours: 24, range: [start, start + 3600000], mock: false },
+      props: { instanceId: 6, metric, hours: 24, range: [start, start + 3600000] },
     })
     const firstSignal = vi.mocked(batchQueryHistory).mock.calls[0]![1]!
     // Same duration, different dates must still initiate a new query.
@@ -93,39 +110,9 @@ describe('embedded metric history', () => {
     wrapper.unmount()
   })
 
-  it('keeps mock samples within the selected custom period', () => {
-    const start = Date.parse('2026-11-02T00:00:00Z')
-    const end = start + 48 * 3600000
-    const wrapper = mount(MetricHistoryChart, {
-      props: { instanceId: 6, metric, hours: 24, range: [start, end], mock: true },
-    })
-    const labels = wrapper
-      .findComponent({ name: 'HistoryPlotStub' })
-      .props('xAxiosOption').xAxiosData
-    expect(labels[0]).toBe(
-      new Date(start).toLocaleString([], {
-        month: '2-digit',
-        day: '2-digit',
-        hour: '2-digit',
-        minute: '2-digit',
-        hour12: false,
-      }),
-    )
-    expect(labels.at(-1)).toBe(
-      new Date(end).toLocaleString([], {
-        month: '2-digit',
-        day: '2-digit',
-        hour: '2-digit',
-        minute: '2-digit',
-        hour12: false,
-      }),
-    )
-    expect(batchQueryHistory).not.toHaveBeenCalled()
-    wrapper.unmount()
-  })
   it('does not query an empty or reversed custom interval', () => {
     const wrapper = mount(MetricHistoryChart, {
-      props: { instanceId: 6, metric, hours: 24, range: [2000, 1000], mock: false },
+      props: { instanceId: 6, metric, hours: 24, range: [2000, 1000] },
     })
     expect(batchQueryHistory).not.toHaveBeenCalled()
     expect(wrapper.text()).toContain('Select a valid time range')
@@ -156,7 +143,7 @@ describe('grouped point history', () => {
     } as never)
     const phases = [1, 2, 3].map((id) => ({ ...metric, id, name: `L${id} Voltage`, unit: 'V' }))
     const wrapper = mount(MetricHistoryChart, {
-      props: { instanceId: 2, metric: phases[0], phases, hours: 24, mock: false },
+      props: { instanceId: 2, metric: phases[0], phases, hours: 24 },
     })
     await flushPromises()
     expect(vi.mocked(batchQueryHistory).mock.calls[0][0].series).toEqual(
@@ -179,8 +166,25 @@ describe('grouped point history', () => {
   it('labels mixed units without assigning the first point unit to the whole group', async () => {
     const a = { ...metric, id: 1, name: 'Voltage', unit: 'V' },
       b = { ...metric, id: 2, name: 'Current', unit: 'A' }
+    vi.mocked(batchQueryHistory).mockResolvedValue({
+      success: true,
+      data: {
+        series: [
+          {
+            redis_key: 'inst:2:M',
+            point_id: '1',
+            data: [{ timestamp: '2026-12-09T00:00:00Z', value: 230 }],
+          },
+          {
+            redis_key: 'inst:2:M',
+            point_id: '2',
+            data: [{ timestamp: '2026-12-09T00:00:00Z', value: 5 }],
+          },
+        ],
+      },
+    } as never)
     const wrapper = mount(MetricHistoryChart, {
-      props: { instanceId: 2, metric: a, phases: [a, b], hours: 24, mock: true },
+      props: { instanceId: 2, metric: a, phases: [a, b], hours: 24 },
     })
     await flushPromises()
     const chart = wrapper.findComponent({ name: 'HistoryPlotStub' })

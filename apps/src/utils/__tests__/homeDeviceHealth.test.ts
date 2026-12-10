@@ -1,11 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { DeviceConnectionStatus, DeviceKind } from '@/types/deviceCenter'
-import {
-  groupHomeDevices,
-  homeDeviceCategory,
-  sampleConnectionState,
-  visibleHomeDevices,
-} from '@/utils/homeDeviceHealth'
+import { groupHomeDevices, homeDeviceCategory, visibleHomeDevices } from '@/utils/homeDeviceHealth'
 
 const device = (
   id: number,
@@ -114,14 +109,5 @@ describe('visibleHomeDevices', () => {
     expect(shown).toHaveLength(8)
     expect(hidden).toBe(12)
     expect(shown.map((d) => d.instance_id)).toEqual([18, 13, 1, 2, 3, 4, 5, 6])
-  })
-})
-
-describe('sampleConnectionState', () => {
-  it('produces a stable mix of states', () => {
-    const statuses = Array.from({ length: 9 }, (_, i) => sampleConnectionState(i).status)
-    expect(statuses.filter((s) => s === 'disconnected')).toHaveLength(1)
-    expect(statuses.filter((s) => s === 'partial')).toHaveLength(1)
-    expect(sampleConnectionState(3)).toEqual(sampleConnectionState(3))
   })
 })

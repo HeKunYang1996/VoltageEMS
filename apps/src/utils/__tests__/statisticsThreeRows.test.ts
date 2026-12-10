@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { summarizeStatisticsAlarms, type StatisticsAlarmRecord } from '../statisticsAlarms'
 import { overviewPowerSeries, storageOperationSeries } from '../statisticsOperations'
-import { createStatisticsSample } from '../statisticsSample'
+import { createStatisticsSample } from './fixtures/statisticsFixture'
 import { resolveStatisticsRange, buildProductionStatistics } from '../productionStatistics'
 const range = resolveStatisticsRange('day', '2026-11-10', '', null)!
 const alarm: StatisticsAlarmRecord = {

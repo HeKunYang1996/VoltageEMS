@@ -36,11 +36,9 @@
               <el-icon><Clock /></el-icon>
               <span
                 ><small>Last updated</small>
-                <strong>{{
-                  formatDeviceSample(useMock ? hybridPreviewTimestamp : device.updatedAt)
-                }}</strong>
+                <strong>{{ formatDeviceSample(device.updatedAt) }}</strong>
                 <el-tooltip
-                  v-if="!useMock && device.quality !== 'fresh' && device.quality !== 'missing'"
+                  v-if="device.quality !== 'fresh' && device.quality !== 'missing'"
                   :content="sampleQualityHint"
                   placement="bottom-end"
                   :show-after="200"
@@ -81,8 +79,7 @@
               :instance-id="device.instance_id"
               :metrics="monitorMetrics"
               :featured-ids="featuredIds"
-              :mock="useMock || sampleMode"
-              :reference-time="useMock ? hybridPreviewTimestamp : device.updatedAt"
+              :reference-time="device.updatedAt"
               :dimmed="monitorDimmed"
             >
               <template #actions>
@@ -98,11 +95,9 @@
               :key="device.instance_id"
               :instance-id="device.instance_id"
               :instance-name="device.instance_name"
-              :mock="useMock || sampleMode"
-              :sample-points="monitorMetrics"
           /></el-tab-pane>
           <el-tab-pane
-            v-if="canControl && !useMock && !sampleMode"
+            v-if="canControl"
             label="Device control"
             name="control"
             class="device-detail__information"
@@ -117,9 +112,9 @@
             name="information"
             class="device-detail__information"
             ><DeviceProperties
-              :properties="displayProperties"
-              :loading="propertyLoading && !useMock"
-              :error="propertyError && !useMock"
+              :properties="properties"
+              :loading="propertyLoading"
+              :error="propertyError"
           /></el-tab-pane>
         </el-tabs>
         <FormDialog
@@ -181,15 +176,10 @@ import { useUserStore } from '@/stores/user'
 import { normalizeRoleName, resolvePermissionAllowed } from '@/utils/rolePermission'
 import type { DeviceProperty } from '@/types/deviceCenter'
 import { getDeviceProperties } from '@/api/deviceCenter'
-import {
-  hybridPreviewMetrics,
-  hybridPreviewProperties,
-  hybridPreviewTimestamp,
-} from '@/utils/deviceDetailPreview'
 
 const route = useRoute()
 const router = useRouter()
-const { overview, products, snapshots, loading, error, now, sampleMode } = useDeviceCenter()
+const { overview, products, snapshots, loading, error, now } = useDeviceCenter()
 const activeTab = ref('overview')
 const FEATURED_LIMIT = 3
 const userStore = useUserStore()
@@ -218,21 +208,16 @@ const sampleQualityHint = computed(() => {
   }
   return descriptions[device.value?.quality ?? 'missing']
 })
-/** Hybrid has no product points yet, so sample mode uses its curated preview model. */
-const useMock = computed(() => device.value?.kind === 'hybrid' && sampleMode.value)
 const properties = ref<DeviceProperty[]>([])
 const propertyLoading = ref(false)
 const propertyError = ref(false)
-const displayProperties = computed(() =>
-  useMock.value ? hybridPreviewProperties : properties.value,
-)
 watch(
-  [() => device.value?.instance_id, useMock, () => activeTab.value === 'information'],
-  async ([id, mock, showInfo], _, onCleanup) => {
+  [() => device.value?.instance_id, () => activeTab.value === 'information'],
+  async ([id, showInfo], _, onCleanup) => {
     properties.value = []
     propertyError.value = false
     propertyLoading.value = false
-    if (!id || mock || !showInfo) return
+    if (!id || !showInfo) return
     let cancelled = false
     onCleanup(() => {
       cancelled = true
@@ -261,24 +246,17 @@ const metrics = computed(() =>
     metricFor(point, snapshots.value[Number(route.params.instanceId)], now.value),
   ),
 )
-const activeMetrics = computed(() => (useMock.value ? hybridPreviewMetrics : metrics.value))
 // Monitoring tiles retain the point's unit even when the live value is missing.
 const monitorMetrics = computed(() => {
-  if (useMock.value) return activeMetrics.value
   const units = new Map(
     points.value.map((point) => [point.measurement_id, normalizeUnit(point.unit)]),
   )
-  return activeMetrics.value.map((metric) => ({
+  return metrics.value.map((metric) => ({
     ...metric,
     unit: units.get(metric.id) ?? metric.unit,
   }))
 })
 const featuredIds = computed(() => {
-  if (useMock.value)
-    return ['PV Input Power', 'Inverter AC Output Power', 'Battery Power'].flatMap((name) => {
-      const metric = monitorMetrics.value.find((item) => item.name === name)
-      return metric ? [metric.id] : []
-    })
   const marked = points.value
     .filter((point) => !isEnumPoint(point) && isDefaultDisplay(point.attr))
     .map((point) => point.measurement_id)
@@ -287,7 +265,7 @@ const featuredIds = computed(() => {
 })
 const monitorDimmed = computed(() => {
   const current = device.value
-  if (!current || useMock.value) return false
+  if (!current) return false
   return current.connectionState.status === 'disconnected' || current.quality === 'stale'
 })
 const related = computed(() =>

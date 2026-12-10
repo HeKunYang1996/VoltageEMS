@@ -34,7 +34,7 @@ describe('device alarm pagination', () => {
         }),
     )
     const wrapper = mount(DeviceAlarms, {
-      props: { instanceId: 6, instanceName: 'Inverter', mock: false },
+      props: { instanceId: 6, instanceName: 'Inverter' },
       global: {
         stubs: {
           ElTable: { template: '<div><slot /></div>' },
@@ -57,52 +57,10 @@ describe('device alarm pagination', () => {
     expect(getDeviceAlarms).toHaveBeenCalledTimes(2)
   })
 
-  it('builds mock alarms from the device readings without calling the API', async () => {
-    const metric = (id: number, name: string, value: string, unit: string) => ({
-      id,
-      name,
-      value,
-      unit,
-      timestamp: 1,
-      available: true,
-      quality: 'fresh' as const,
-    })
-    const wrapper = mount(DeviceAlarms, {
-      props: {
-        instanceId: 13,
-        instanceName: 'pcs_01',
-        mock: true,
-        samplePoints: [
-          { ...metric(14, 'Start Stop Status', 'Running', ''), tone: 'success' as const },
-          metric(1, 'Total Power', '1,200', 'kW'),
-          metric(2, 'DC Power', '37.5', 'kW'),
-        ],
-      },
-      global: {
-        stubs: {
-          ElTable: {
-            props: ['data'],
-            template:
-              '<ul class="rows"><li v-for="r in data">{{ r.rule_name }}|{{ r.current_value }}</li></ul>',
-          },
-          ElTableColumn: true,
-          RouterLink: true,
-        },
-      },
-    })
-    wrappers.push(wrapper)
-    await flushPromises()
-    expect(getDeviceAlarms).not.toHaveBeenCalled()
-    expect(wrapper.findAll('.rows li').map((item) => item.text())).toEqual([
-      'Total Power high|1200',
-      'DC Power low|37.5',
-    ])
-  })
-
   it('filters current records by level only after Search', async () => {
     vi.mocked(getDeviceAlarms).mockResolvedValue({ list: [], total: 0 })
     const wrapper = mount(DeviceAlarms, {
-      props: { instanceId: 6, instanceName: 'Inverter', mock: false },
+      props: { instanceId: 6, instanceName: 'Inverter' },
       global: { stubs: { ElTable: { template: '<div><slot /></div>' }, ElTableColumn: true } },
     })
     wrappers.push(wrapper)
@@ -122,44 +80,5 @@ describe('device alarm pagination', () => {
       .trigger('click')
     await flushPromises()
     expect(getDeviceAlarms).toHaveBeenLastCalledWith(6, 1, undefined)
-  })
-
-  it('switches to this device alarm history', async () => {
-    const metric = (id: number, name: string, value: string) => ({
-      id,
-      name,
-      value,
-      unit: 'kW',
-      timestamp: 1,
-      available: true,
-      quality: 'fresh' as const,
-    })
-    const wrapper = mount(DeviceAlarms, {
-      props: {
-        instanceId: 13,
-        instanceName: 'pcs_01',
-        mock: true,
-        samplePoints: [metric(1, 'Total Power', '45'), metric(2, 'DC Power', '37.5')],
-      },
-      global: {
-        stubs: {
-          ElTable: {
-            props: ['data'],
-            template:
-              '<ul class="rows"><li v-for="r in data">{{ r.channel_id }}|{{ r.point_name }}</li></ul>',
-          },
-          ElTableColumn: true,
-          IconButton: true,
-        },
-      },
-    })
-    wrappers.push(wrapper)
-    await flushPromises()
-    await wrapper.findAll('[role="tab"]')[1]!.trigger('click')
-    await flushPromises()
-    const rows = wrapper.findAll('.rows li').map((item) => item.text())
-    expect(rows).toHaveLength(12)
-    expect(rows.every((row) => row.startsWith('13|'))).toBe(true)
-    expect(getDeviceAlarms).not.toHaveBeenCalled()
   })
 })

@@ -32,7 +32,6 @@
               :to="{
                 name: 'deviceDetail',
                 params: { instanceId: device.instance_id },
-                query: dataQuery,
               }"
               :title="`${device.instance_name} · ${device.connectionState.text}`"
               :aria-label="`${device.instance_name}, ${device.connectionState.text}`"
@@ -42,7 +41,7 @@
               class="home-device-health__more"
               :to="{
                 name: 'devicesOverview',
-                query: { ...dataQuery, type: group.kinds.join(',') },
+                query: { type: group.kinds.join(',') },
               }"
               :title="`${group.dots.hidden} more ${group.label} devices`"
               >+{{ group.dots.hidden }}</RouterLink
@@ -60,14 +59,11 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
-import { useRoute } from 'vue-router'
 import ModuleCard from '@/components/card/ModuleCard.vue'
 import DeviceGlyph from '@/views/Devices/components/DeviceGlyph.vue'
 import { useHomepageDeviceConnections } from '@/composables/useHomepageDeviceConnections'
 import { groupHomeDevices, visibleHomeDevices } from '@/utils/homeDeviceHealth'
 
-const route = useRoute()
-const dataQuery = computed(() => (route.query.data ? { data: route.query.data } : {}))
 const { devices, loading, error } = useHomepageDeviceConnections()
 
 const health = computed(() => groupHomeDevices(devices.value))

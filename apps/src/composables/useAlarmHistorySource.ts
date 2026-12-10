@@ -2,7 +2,6 @@ import { ref } from 'vue'
 import { Request, type ApiResponse } from '@/utils/request'
 import type { HistoryAlarmData } from '@/types/alarm'
 import type { TableDataResponse } from './useTableData'
-import { createStatisticsSampleAlarms } from '@/utils/statisticsSample'
 import {
   alarmEpisodeKey,
   summarizeStatisticsAlarms,
@@ -43,48 +42,36 @@ export async function readCompleteAlarms(path: string, params: Params): Promise<
   )
 }
 
-export function useAlarmHistorySource(sampleMode: () => boolean) {
+export function useAlarmHistorySource() {
   const error = ref('')
   let version = 0
   async function scopedRows(params: Params): Promise<HistoryAlarmData[]> {
     const start = Number(params.start_time) * 1000
     const end = (Number(params.end_time) + 1) * 1000
-    if (
-      sampleMode() &&
-      (!Number.isFinite(start) ||
-        !Number.isFinite(end) ||
-        start >= end ||
-        end - start > 93 * 86400000)
-    )
-      throw new Error('Select a valid time range of up to 93 days.')
     const range = {
       start: Number.isFinite(start) ? start : 0,
       end: Number.isFinite(end) ? end : Date.now(),
       startDate: '',
       endDate: '',
     }
-    let active: AlarmRow[], events: AlarmRow[]
-    if (sampleMode()) ({ active, events } = createStatisticsSampleAlarms(range))
-    else {
-      const common = params.warning_level ? { warning_level: params.warning_level } : {}
-      ;[active, events] = await Promise.all([
-        readCompleteAlarms('/alarmApi/alerts', {
-          ...common,
-          service_type: 'inst',
-          channel_id: params.channel_id,
-        }),
-        readCompleteAlarms('/alarmApi/alert-events', {
-          ...common,
-          service_type: 'inst',
-          ...(params.start_time != null ? { start_time: params.start_time } : {}),
-          ...(params.end_time != null ? { end_time: params.end_time } : {}),
-        }),
-      ])
-    }
+    const common = params.warning_level ? { warning_level: params.warning_level } : {}
+    const [active, events]: [AlarmRow[], AlarmRow[]] = await Promise.all([
+      readCompleteAlarms('/alarmApi/alerts', {
+        ...common,
+        service_type: 'inst',
+        channel_id: params.channel_id,
+      }),
+      readCompleteAlarms('/alarmApi/alert-events', {
+        ...common,
+        service_type: 'inst',
+        ...(params.start_time != null ? { start_time: params.start_time } : {}),
+        ...(params.end_time != null ? { end_time: params.end_time } : {}),
+      }),
+    ])
     const originalKey = (row: StatisticsAlarmRecord) =>
       `${alarmEpisodeKey(row)}:${row.id}:${row.recovered_at ?? ''}`
     const originals = new Map([...events, ...active].map((row) => [originalKey(row), row]))
-    return summarizeStatisticsAlarms(active, events, range, sampleMode() ? end : Date.now())
+    return summarizeStatisticsAlarms(active, events, range, Date.now())
       .rows.filter(
         (row) =>
           (!params.channel_id ||
@@ -118,7 +105,7 @@ export function useAlarmHistorySource(sampleMode: () => boolean) {
     const current = ++version
     error.value = ''
     try {
-      if (!sampleMode() && !params.channel_id) {
+      if (!params.channel_id) {
         const response = await Request.get<TableDataResponse<HistoryAlarmData>>(
           '/alarmApi/alert-events',
           params,
@@ -146,7 +133,7 @@ export function useAlarmHistorySource(sampleMode: () => boolean) {
     }
   }
   async function exportLoader(params: Params, filename: string) {
-    if (!sampleMode() && !params.channel_id) {
+    if (!params.channel_id) {
       await Request.download('/alarmApi/alert-events/export', params, filename)
       return
     }

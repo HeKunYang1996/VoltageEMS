@@ -1,10 +1,9 @@
 import { computed, onScopeDispose, ref, shallowRef, watch, type Ref } from 'vue'
 import { Request } from '@/utils/request'
-import { createStatisticsSampleAlarms } from '@/utils/statisticsSample'
 import type { StatisticsRange } from '@/utils/productionStatistics'
 import { summarizeStatisticsAlarms, type StatisticsAlarmRecord } from '@/utils/statisticsAlarms'
 
-export function useStatisticsAlarms(range: Ref<StatisticsRange | null>, sampleMode?: Ref<boolean>) {
+export function useStatisticsAlarms(range: Ref<StatisticsRange | null>) {
   const loading = ref(false),
     error = ref(false),
     incomplete = ref(false)
@@ -47,11 +46,6 @@ export function useStatisticsAlarms(range: Ref<StatisticsRange | null>, sampleMo
     loading.value = false
     const window = range.value,
       now = Date.now()
-    if (window && sampleMode?.value) {
-      const sample = createStatisticsSampleAlarms(window)
-      result.value = summarizeStatisticsAlarms(sample.active, sample.events, window, window.end)
-      return
-    }
     if (!window || window.start >= now || disposed) return
     loading.value = true
     try {
@@ -78,13 +72,7 @@ export function useStatisticsAlarms(range: Ref<StatisticsRange | null>, sampleMo
       if (!disposed && current === version) loading.value = false
     }
   }
-  watch(
-    [range, () => sampleMode?.value],
-    () => {
-      void refresh()
-    },
-    { immediate: true },
-  )
+  watch(range, () => void refresh(), { immediate: true })
   onScopeDispose(() => {
     disposed = true
     version++

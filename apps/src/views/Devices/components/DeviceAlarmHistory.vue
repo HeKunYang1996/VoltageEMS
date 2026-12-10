@@ -93,37 +93,19 @@
   </div>
 </template>
 <script setup lang="ts">
-import { computed, watch } from 'vue'
+import { computed } from 'vue'
 import dayjs from 'dayjs'
 import type { HistoryAlarmData } from '@/types/alarm'
-import type { DeviceMetric } from '@/types/deviceCenter'
 import { useTableData } from '@/composables/useTableData'
 import { useAlarmHistorySource } from '@/composables/useAlarmHistorySource'
-import { sampleAlarmHistory } from '@/utils/deviceCenterSample'
 import searchIcon from '@/assets/icons/table-search.svg'
 import reloadIcon from '@/assets/icons/table-refresh.svg'
 
-const props = withDefaults(
-  defineProps<{
-    instanceId: number
-    mock: boolean
-    samplePoints?: DeviceMetric[]
-  }>(),
-  { samplePoints: () => [] },
-)
+const props = defineProps<{ instanceId: number }>()
 const LEVEL_LABELS = { 1: 'Critical Alarm', 2: 'Warning Alarm', 3: 'Info Alarm' } as const
 const defaultTime = [new Date(2000, 0, 1, 0, 0, 0), new Date(2000, 0, 1, 23, 59, 59)]
-const source = useAlarmHistorySource(() => false)
-const sourceError = computed(() => (props.mock ? '' : source.error.value))
-
-function sampleRows(params: Record<string, any>) {
-  return sampleAlarmHistory(props.instanceId, props.samplePoints, Date.now()).filter(
-    (row) =>
-      (!params.warning_level || row.warning_level === Number(params.warning_level)) &&
-      (params.start_time == null || row.triggered_at >= Number(params.start_time)) &&
-      (params.end_time == null || row.triggered_at <= Number(params.end_time)),
-  )
-}
+const source = useAlarmHistorySource()
+const sourceError = computed(() => source.error.value)
 
 const {
   loading,
@@ -138,18 +120,7 @@ const {
   listUrl: '/alarmApi/alert-events',
   defaultPageSize: 20,
   fixedParams: () => ({ channel_id: props.instanceId }),
-  listLoader: async (params) => {
-    if (!props.mock) return source.listLoader(params)
-    const rows = sampleRows(params)
-    const page = Number(params.page || 1),
-      size = Number(params.page_size || 20)
-    return {
-      success: true,
-      code: 200,
-      message: '',
-      data: { list: rows.slice((page - 1) * size, page * size), total: rows.length },
-    }
-  },
+  listLoader: source.listLoader,
 })
 filters.warning_level = null
 filters.start_time = null
@@ -167,11 +138,6 @@ const timeRange = computed<string[] | null>({
     filters.end_time = value?.[1] ? dayjs(value[1]).unix() : null
   },
 })
-
-watch(
-  () => [props.mock, props.samplePoints.length > 0],
-  () => void fetchTableData(true),
-)
 
 function formatValue(value: number | string | null | undefined, unit?: string | null) {
   if (value === null || value === undefined || value === '') return '—'

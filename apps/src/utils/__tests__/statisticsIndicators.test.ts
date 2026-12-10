@@ -16,7 +16,7 @@ import {
   previousStatisticsRange,
   statisticsChange,
 } from '../statisticsIndicators'
-import { createStatisticsSample } from '../statisticsSample'
+import { createStatisticsSample } from './fixtures/statisticsFixture'
 
 describe('statistics indicators', () => {
   it('resolves the previous day, month and equal-length custom period', () => {

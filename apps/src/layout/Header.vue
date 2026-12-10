@@ -107,6 +107,7 @@ const getAvatarName = (name: string) => {
 
 <style lang="scss" scoped>
 .header {
+  --vt-chrome-end-padding: 0.3rem;
   position: relative;
   z-index: 99;
   display: flex;
@@ -114,6 +115,7 @@ const getAvatarName = (name: string) => {
   justify-content: space-between;
   height: var(--vt-chrome-header-height);
   padding: var(--vt-chrome-padding);
+  padding-right: var(--vt-chrome-end-padding);
   background: var(--vt-bg-glass-strong);
   border-bottom: 0.01rem solid var(--vt-border-color);
 
@@ -234,6 +236,7 @@ const getAvatarName = (name: string) => {
         display: flex;
         align-items: center;
         justify-content: center;
+        padding: 0;
         transition: all 0.3s ease;
 
         :deep(.el-badge__content) {

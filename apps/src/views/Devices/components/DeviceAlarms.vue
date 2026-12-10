@@ -1,11 +1,6 @@
 <template>
   <section class="device-alarms">
-    <DeviceAlarmHistory
-      v-if="view === 'history'"
-      :instance-id="instanceId"
-      :mock="mock"
-      :sample-points="samplePoints"
-    >
+    <DeviceAlarmHistory v-if="view === 'history'" :instance-id="instanceId">
       <template #leading><DeviceAlarmViewSwitch v-model="view" /></template>
     </DeviceAlarmHistory>
     <template v-else>
@@ -116,21 +111,11 @@ import { CircleCheckFilled, WarningFilled } from '@element-plus/icons-vue'
 import DeviceAlarmHistory from './DeviceAlarmHistory.vue'
 import DeviceAlarmViewSwitch, { type DeviceAlarmView } from './DeviceAlarmViewSwitch.vue'
 import { getDeviceAlarms, type DeviceAlarm } from '@/api/deviceCenter'
-import type { DeviceMetric } from '@/types/deviceCenter'
 import { measurementTime } from '@/utils/deviceCenter'
 import { formatDeviceSample } from '@/utils/deviceDetail'
 import searchIcon from '@/assets/icons/table-search.svg'
 import reloadIcon from '@/assets/icons/table-refresh.svg'
-const props = withDefaults(
-  defineProps<{
-    instanceId: number
-    instanceName: string
-    mock: boolean
-    /** Readings used to build illustrative alarms in mock mode. */
-    samplePoints?: DeviceMetric[]
-  }>(),
-  { samplePoints: () => [] },
-)
+const props = defineProps<{ instanceId: number; instanceName: string }>()
 const LEVEL_LABELS = { 1: 'Critical Alarm', 2: 'Warning Alarm', 3: 'Info Alarm' } as const
 const view = ref<DeviceAlarmView>('current')
 /** The select is a draft; the table only follows it on Search, like the Alarm pages. */
@@ -143,33 +128,6 @@ function applyLevel(next: number | null) {
   revision.value++
 }
 
-/** Two illustrative alarms on this device's own numeric readings. */
-function sampleAlarms(id: number): DeviceAlarm[] {
-  const numeric = props.samplePoints.filter(
-    (metric) =>
-      metric.available &&
-      !metric.tone &&
-      Number.isFinite(parseFloat(metric.value.replace(/,/g, ''))),
-  )
-  return numeric.slice(0, 2).map((metric, index) => {
-    const current = parseFloat(metric.value.replace(/,/g, ''))
-    const high = index === 0
-    return {
-      id: -(index + 1),
-      service_type: 'inst',
-      channel_id: id,
-      rule_name: `${metric.name} ${high ? 'high' : 'low'}`,
-      operator: high ? '>' : '<',
-      threshold_value: Number((current * (high ? 0.9 : 1.1)).toFixed(1)),
-      point_name: metric.name,
-      warning_level: high ? 1 : 2,
-      current_value: current,
-      unit: metric.unit,
-      triggered_at: Date.now() - (index + 1) * 300_000,
-      status: 'active',
-    }
-  })
-}
 function severityLabel(value: number) {
   return LEVEL_LABELS[value as keyof typeof LEVEL_LABELS] ?? 'Unknown'
 }
@@ -188,27 +146,19 @@ const page = ref(1),
   error = ref(false),
   total = ref(0)
 const alarms = ref<DeviceAlarm[]>([])
-watch([() => props.instanceId, () => props.mock], () => {
+watch([() => props.instanceId], () => {
   page.value = 1
   total.value = 0
 })
 watch(
-  [() => props.instanceId, () => props.mock, page, revision, () => props.samplePoints.length > 0],
-  async ([id, mock], _, onCleanup) => {
+  [() => props.instanceId, page, revision],
+  async ([id], _, onCleanup) => {
     let disposed = false
     onCleanup(() => {
       disposed = true
     })
     alarms.value = []
     error.value = false
-    loading.value = false
-    if (mock) {
-      alarms.value = sampleAlarms(id).filter(
-        (alarm) => !level.value || alarm.warning_level === level.value,
-      )
-      total.value = alarms.value.length
-      return
-    }
     loading.value = true
     try {
       const result = await getDeviceAlarms(id, page.value, level.value ?? undefined)

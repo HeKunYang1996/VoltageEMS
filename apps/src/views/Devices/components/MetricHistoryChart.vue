@@ -26,7 +26,6 @@ import type { DeviceMetric } from '@/types/deviceCenter'
 import type { HistoryDataPoint } from '@/types/Statistics/OverView'
 import { batchQueryHistory } from '@/api/Statistic/overview'
 import LineChart from '@/components/charts/lineChart.vue'
-import { sampleHistory } from '@/utils/deviceCenterSample'
 import { monitorSeriesColor } from '@/utils/deviceDetailPresentation'
 const props = defineProps<{
   instanceId: number
@@ -34,7 +33,6 @@ const props = defineProps<{
   hours: number
   /** Undefined uses the rolling preset; null awaits a custom selection. */
   range?: [number, number] | null
-  mock: boolean
   /** Grouped readings share the same timeline and one line per point. */
   phases?: DeviceMetric[]
 }>()
@@ -138,7 +136,6 @@ watch(
     () => props.instanceId,
     trackedKey,
     () => props.hours,
-    () => props.mock,
     () => props.range === null,
     () => props.range?.[0],
     () => props.range?.[1],
@@ -154,10 +151,6 @@ watch(
     const end = props.range?.[1] ?? Date.now()
     const start = props.range?.[0] ?? end - props.hours * 3600_000
     const metrics = tracked()
-    if (props.mock) {
-      histories.value = metrics.map((metric) => sampleHistory(metric, start, end))
-      return
-    }
     loading.value = true
     const key = `inst:${props.instanceId}:M`
     const points = metrics.map((metric) => String(metric.id))

@@ -247,12 +247,12 @@ const getAvatarName = (name?: string): string => {
 }
 
 .status-enabled {
-  color: #67c23a;
+  color: var(--vt-color-success);
   font-weight: 500;
 }
 
 .status-disabled {
-  color: #909399;
+  color: var(--vt-color-danger);
   font-weight: 500;
 }
 </style>

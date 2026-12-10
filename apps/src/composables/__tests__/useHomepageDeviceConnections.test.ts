@@ -17,9 +17,6 @@ vi.mock('@/api/deviceCenter', () => ({
   getOverviewProduct: mocks.product,
 }))
 vi.mock('@/api/devicesManagement', () => ({ getInstancePoints: mocks.points }))
-vi.mock('vue-router', () => ({ useRoute: () => ({ query: { data: 'live' } }) }))
-vi.mock('@/composables/useHomepageDemo', () => ({ isHomepageDemoMode: () => false }))
-vi.mock('@/utils/sampleData', () => ({ isSampleDataEnabled: () => false }))
 vi.mock('@/utils/websocket', async () => ({
   default: { isConnected: (await import('vue')).ref(true) },
 }))

@@ -4,13 +4,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DeviceConnectionStatus, DeviceKind } from '@/types/deviceCenter'
 import HomeDeviceHealth from '../HomeDeviceHealth.vue'
 
-const state = vi.hoisted(() => ({ query: {} as Record<string, string>, demo: false }))
+const state = vi.hoisted(() => ({ query: {} as Record<string, string> }))
 const composable = vi.hoisted(() => ({ value: null as any }))
 
 vi.mock('vue-router', () => ({
   useRoute: () => ({ query: state.query }),
 }))
-vi.mock('@/composables/useHomepageDemo', () => ({ isHomepageDemoMode: () => state.demo }))
 vi.mock('@/composables/useHomepageDeviceConnections', () => ({
   useHomepageDeviceConnections: () => composable.value,
 }))
@@ -48,8 +47,7 @@ const device = (
 
 describe('HomeDeviceHealth', () => {
   beforeEach(() => {
-    state.query = { data: 'live' }
-    state.demo = false
+    state.query = {}
     composable.value = {
       devices: ref([
         device(1, 'PV_Group', 'connected', 'PV', 'pv'),
@@ -92,12 +90,11 @@ describe('HomeDeviceHealth', () => {
     expect(wrapper.find('.home-device-health__more').text()).toBe('+4')
     expect(JSON.parse(wrapper.find('.home-device-health__more').attributes('data-to')!)).toEqual({
       name: 'devicesOverview',
-      query: { data: 'live', type: 'pcs,battery' },
+      query: { type: 'pcs,battery' },
     })
   })
 
-  it('uses topology statuses even when demo mode is enabled elsewhere', () => {
-    state.demo = true
+  it('still renders topology statuses when loading failed elsewhere', () => {
     composable.value.error = ref(true)
     const wrapper = mount(HomeDeviceHealth, options)
     expect(wrapper.find('.home-device-health__tag').exists()).toBe(true)

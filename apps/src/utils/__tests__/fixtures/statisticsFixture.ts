@@ -7,11 +7,11 @@ import {
   type EnergySource,
   type StatisticsPoint,
   type StatisticsRange,
-} from './productionStatistics'
-import type { StatisticsAlarmRecord } from './statisticsAlarms'
-import type { DeviceRatingMap } from './statisticsIndicators'
+} from '../../productionStatistics'
+import type { StatisticsAlarmRecord } from '../../statisticsAlarms'
+import type { DeviceRatingMap } from '../../statisticsIndicators'
 
-/** Explicit development-only sample dataset, separate from station records and API failures. */
+/** Test-only fixture. Never imported by application code. */
 export function createStatisticsSample(range: StatisticsRange) {
   const points: StatisticsPoint[] = [
     {

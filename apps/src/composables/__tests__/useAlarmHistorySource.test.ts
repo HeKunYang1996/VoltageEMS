@@ -3,7 +3,6 @@ import { Request } from '@/utils/request'
 import { downloadCsv } from '@/utils/csv'
 import { readCompleteAlarms, useAlarmHistorySource } from '../useAlarmHistorySource'
 import { resolveStatisticsRange } from '@/utils/productionStatistics'
-import { createStatisticsSampleAlarms } from '@/utils/statisticsSample'
 import { summarizeStatisticsAlarms } from '@/utils/statisticsAlarms'
 vi.mock('@/utils/csv', () => ({ downloadCsv: vi.fn() }))
 vi.mock('@/utils/request', () => ({ Request: { get: vi.fn(), download: vi.fn() } }))
@@ -58,23 +57,6 @@ describe('alarm device drilldown', () => {
     await expect(readCompleteAlarms('/alarmApi/alert-events', {})).rejects.toThrow(
       'shorter time range',
     )
-  })
-  it('preserves the sample period and device count from the ranking without calling live APIs', async () => {
-    const range = resolveStatisticsRange('day', '2026-11-10', '', null)!
-    const fixture = createStatisticsSampleAlarms(range)
-    const ranking = summarizeStatisticsAlarms(fixture.active, fixture.events, range, range.end)
-    const source = useAlarmHistorySource(() => true)
-    const device = ranking.deviceTop5[0]!
-    const result = await source.listLoader({
-      channel_id: device.id,
-      start_time: range.start / 1000,
-      end_time: range.end / 1000 - 1,
-      page: 1,
-      page_size: 20,
-    })
-    expect(result.data.total).toBe(device.total)
-    expect(result.data.list?.every((r) => r.channel_id === device.id)).toBe(true)
-    expect(Request.get).not.toHaveBeenCalled()
   })
   it('merges active alarms and recovery history without counting an episode twice', async () => {
     const recovered = row(1, 2)

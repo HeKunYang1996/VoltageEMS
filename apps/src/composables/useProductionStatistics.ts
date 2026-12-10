@@ -1,7 +1,5 @@
 import { computed, onMounted, onScopeDispose, ref, shallowRef, watch, type Ref } from 'vue'
 import { useRoute } from 'vue-router'
-import { createStatisticsSample } from '@/utils/statisticsSample'
-import { isSampleDataEnabled } from '@/utils/sampleData'
 import {
   getDeviceProperties,
   getOverviewTopology,
@@ -91,7 +89,6 @@ export function useProductionStatistics(
   options: { storage?: boolean; power?: boolean; compare?: boolean } = {},
 ) {
   const route = useRoute()
-  const sampleMode = computed(() => isSampleDataEnabled() && route.query.data !== 'live')
   const text = (key: string, fallback: string) =>
     typeof route.query[key] === 'string' ? String(route.query[key]) : fallback
   const today = statisticsDate(Date.now())
@@ -107,7 +104,6 @@ export function useProductionStatistics(
     resolveStatisticsRange(period.value, day.value, month.value, custom.value),
   )
   const query = computed(() => ({
-    data: sampleMode.value ? 'sample' : 'live',
     period: period.value,
     day: day.value,
     month: month.value,
@@ -203,24 +199,6 @@ export function useProductionStatistics(
     historyLoading.value = false
     queryNow.value = Date.now()
     const currentRange = range.value
-    if (sampleMode.value) {
-      metadataLoading.value = false
-      metadataError.value = false
-      pointError.value = false
-      if (currentRange) {
-        const sample = createStatisticsSample(currentRange)
-        sources.value = sample.sources
-        // Keep selection definitions stable while filters change.
-        if (!points.value.length || !points.value[0]!.id.startsWith('sample-'))
-          points.value = sample.points
-        series.value = sample.series
-        ratings.value = sample.ratings
-        queryNow.value = currentRange.end
-        if (options.compare && previousRange.value)
-          previousSeries.value = createStatisticsSample(previousRange.value).series
-      }
-      return
-    }
     if (
       disposed ||
       metadataLoading.value ||
@@ -278,10 +256,6 @@ export function useProductionStatistics(
     sources.value = []
     points.value = []
     ratings.value = {}
-    if (sampleMode.value) {
-      void loadHistory()
-      return
-    }
     try {
       const flow = await getOverviewTopology()
       const ids = [
@@ -318,20 +292,11 @@ export function useProductionStatistics(
     }
   }
   watch(
-    [range, () => (sampleMode.value ? '' : JSON.stringify(requestedPoints.value)), metadataLoading],
+    [range, () => JSON.stringify(requestedPoints.value), metadataLoading],
     () => {
       void loadHistory()
     },
     { flush: 'post' },
-  )
-  watch(
-    sampleMode,
-    () => {
-      sources.value = []
-      points.value = []
-      void loadSources()
-    },
-    { flush: 'sync' },
   )
   onMounted(() => {
     void loadSources()
@@ -347,7 +312,6 @@ export function useProductionStatistics(
     else void loadHistory()
   }
   return {
-    sampleMode,
     period,
     day,
     month,
