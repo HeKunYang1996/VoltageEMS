@@ -32,6 +32,34 @@ pub use traits::Rtdb;
 
 // KeySpace (canonical location: voltage_model)
 pub use voltage_model::KeySpaceConfig;
+pub use voltage_model::measurement_enums::{
+    MeasurementEnumPoints, MeasurementEnumSnapshot, MeasurementEnumView,
+};
+
+/// Read the latest resolved enum samples produced by modsrv.
+pub async fn measurement_enum_snapshot(
+    rtdb: &impl Rtdb,
+) -> anyhow::Result<MeasurementEnumSnapshot> {
+    let key = KeySpaceConfig::production_cached().measurement_enum_snapshot_key();
+    match rtdb.get(&key).await? {
+        Some(bytes) => Ok(voltage_model::measurement_enums::decode_snapshot(
+            &bytes,
+            SystemTimeProvider.now_millis(),
+        )?),
+        None => Ok(MeasurementEnumSnapshot::new()),
+    }
+}
+
+/// Product definitions still identify enum fields when Redis has no usable snapshot.
+pub async fn measurement_enum_view(rtdb: &impl Rtdb) -> MeasurementEnumView {
+    match measurement_enum_snapshot(rtdb).await {
+        Ok(snapshot) => MeasurementEnumView::new(snapshot),
+        Err(error) => {
+            tracing::debug!(%error, "Measurement enum snapshot unavailable");
+            MeasurementEnumView::default()
+        },
+    }
+}
 
 #[cfg(feature = "redis-backend")]
 pub use redis_impl::RedisRtdb;

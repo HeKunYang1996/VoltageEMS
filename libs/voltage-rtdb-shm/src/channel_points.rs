@@ -25,6 +25,7 @@ impl ChannelPointCounts {
     /// to determine max(point_id)+1 per channel per type.
     pub async fn load_from_db(pool: &sqlx::SqlitePool) -> anyhow::Result<Self> {
         let mut counts: BTreeMap<u32, [u32; 4]> = BTreeMap::new();
+        let mut tx = pool.begin().await?;
 
         // Query each point table for max point_id per channel
         let tables = [
@@ -51,7 +52,7 @@ impl ChannelPointCounts {
                     table
                 )
             };
-            let rows: Vec<(i64, i64)> = sqlx::query_as(&query).fetch_all(pool).await?;
+            let rows: Vec<(i64, i64)> = sqlx::query_as(&query).fetch_all(&mut *tx).await?;
 
             for (channel_id, cnt) in rows {
                 let entry = counts.entry(channel_id as u32).or_insert([0; 4]);
@@ -59,6 +60,7 @@ impl ChannelPointCounts {
             }
         }
 
+        tx.commit().await?;
         Ok(Self(counts))
     }
 

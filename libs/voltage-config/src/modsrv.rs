@@ -108,6 +108,10 @@ pub struct Product {
     /// Product name (unique identifier)
     pub product_name: String,
 
+    /// Display label from the product catalog.
+    #[serde(rename = "displayName", default)]
+    pub display_name: String,
+
     /// Product classification used by catalogs and cloud routing.
     #[serde(rename = "type", default)]
     pub product_type: String,
@@ -149,6 +153,16 @@ pub struct TopologyDefinition {
     pub description: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct EnumOption {
+    pub key: String,
+    pub label: String,
+    #[serde(default)]
+    pub value: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
 /// Measurement point definition (M type)
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct MeasurementPoint {
@@ -170,6 +184,8 @@ pub struct MeasurementPoint {
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub options: Vec<String>,
+    #[serde(rename = "enumData", default, skip_serializing_if = "Vec::is_empty")]
+    pub enum_data: Vec<EnumOption>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attr: Option<PointAttributes>,
@@ -181,6 +197,20 @@ pub struct PointAttributes {
     /// The string value `"true"` marks a Measure point for default display.
     #[serde(rename = "isDisplay", default, skip_serializing_if = "Option::is_none")]
     pub is_display: Option<String>,
+    /// String "false" hides the point in monitoring views.
+    #[serde(
+        rename = "monitorVisible",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub monitor_visible: Option<String>,
+    /// Optional presentation group, independent of the point's ID and value.
+    #[serde(
+        rename = "displayGroup",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub display_group: Option<String>,
 }
 
 /// Action point definition (A type)
@@ -204,6 +234,8 @@ pub struct ActionPoint {
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub options: Vec<String>,
+    #[serde(rename = "enumData", default, skip_serializing_if = "Vec::is_empty")]
+    pub enum_data: Vec<EnumOption>,
 }
 
 /// Property template for instance configuration
@@ -227,6 +259,8 @@ pub struct PropertyTemplate {
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub options: Vec<String>,
+    #[serde(rename = "enumData", default, skip_serializing_if = "Vec::is_empty")]
+    pub enum_data: Vec<EnumOption>,
 }
 
 // ============================================================================

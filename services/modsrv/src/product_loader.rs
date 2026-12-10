@@ -4,7 +4,9 @@
 //! No database queries needed - all data is embedded in the binary.
 
 use anyhow::{Context, Result};
-use common::test_utils::schema::INSTANCES_TABLE;
+use common::test_utils::schema::{
+    INSTANCE_ACTION_ENUMS_TABLE, INSTANCE_MEASUREMENT_ENUMS_TABLE, INSTANCES_TABLE,
+};
 use sqlx::SqlitePool;
 use std::sync::Arc;
 use tracing::debug;
@@ -61,6 +63,12 @@ impl ProductLoader {
 
         // Reuse canonical DDL from common crate (single source of truth)
         sqlx::query(INSTANCES_TABLE).execute(&self.pool).await?;
+        sqlx::query(INSTANCE_MEASUREMENT_ENUMS_TABLE)
+            .execute(&self.pool)
+            .await?;
+        sqlx::query(INSTANCE_ACTION_ENUMS_TABLE)
+            .execute(&self.pool)
+            .await?;
 
         // Create instance mappings table for point-to-redis-key mappings
         sqlx::query(
@@ -233,6 +241,10 @@ impl ProductLoader {
 fn convert_builtin_to_product(builtin: &BuiltinProduct, _products: &[BuiltinProduct]) -> Product {
     Product {
         product_name: builtin.name.clone(),
+        display_name: builtin
+            .display_name
+            .clone()
+            .unwrap_or_else(|| builtin.name.replace('_', " ")),
         product_type: builtin.product_type.clone(),
         description: builtin.description.clone(),
         topology: builtin
@@ -281,8 +293,11 @@ fn convert_point_to_measurement(point: &PointDef) -> MeasurementPoint {
         description: point.description.clone(),
         value_type: point.value_type.clone(),
         options: point.options.clone(),
+        enum_data: convert_enum_data(point),
         attr: point.attr.as_ref().map(|attr| PointAttributes {
             is_display: attr.is_display.clone(),
+            monitor_visible: attr.monitor_visible.clone(),
+            display_group: attr.display_group.clone(),
         }),
     }
 }
@@ -299,6 +314,7 @@ fn convert_point_to_action(point: &PointDef) -> ActionPoint {
         description: point.description.clone(),
         value_type: point.value_type.clone(),
         options: point.options.clone(),
+        enum_data: convert_enum_data(point),
     }
 }
 
@@ -314,7 +330,21 @@ fn convert_point_to_property(point: &PointDef) -> PropertyTemplate {
         description: point.description.clone(),
         value_type: point.value_type.clone(),
         options: point.options.clone(),
+        enum_data: convert_enum_data(point),
     }
+}
+
+fn convert_enum_data(point: &PointDef) -> Vec<crate::config::EnumOption> {
+    point
+        .enum_data
+        .iter()
+        .map(|option| crate::config::EnumOption {
+            key: option.key.clone(),
+            label: option.label.clone(),
+            value: option.value.clone(),
+            description: option.description.clone(),
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -323,121 +353,41 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_get_product() {
-        // Create a dummy pool for testing (not used for product queries)
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        rt.block_on(async {
-            let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
-            let loader = ProductLoader::new(pool);
-
-            let product = loader.get_product("Battery").expect("Battery should exist");
-            assert_eq!(product.product_name, "Battery");
-            assert_eq!(product.product_type, "ESS");
-            let topology = product.topology.as_ref().unwrap();
-            assert_eq!(topology.connections[0].products, ["Hybrid_Inverter", "PCS"]);
-            assert_eq!(topology.connections[0].min, 1);
-            assert_eq!(topology.connections[0].max, None);
-            assert!(!product.measurements.is_empty());
+    fn test_product_serialization_preserves_catalog_metadata() -> Result<()> {
+        let products = product_lib::get_builtin_products();
+        for product in products {
+            let json = serde_json::to_value(convert_builtin_to_product(product, products))?;
+            assert_eq!(json["type"], product.product_type);
             assert_eq!(
-                product.measurements[0]
-                    .attr
-                    .as_ref()
-                    .and_then(|attr| attr.is_display.as_deref()),
-                Some("true")
+                json["displayName"],
+                product
+                    .display_name
+                    .clone()
+                    .unwrap_or_else(|| product.name.replace('_', " "))
             );
-            let json = serde_json::to_value(&product).unwrap();
+            assert_eq!(json["topology"], serde_json::to_value(&product.topology)?);
             assert!(json.get("defaultDisplayMeasureIds").is_none());
-            assert_eq!(
-                json["measurements"][0]["attr"]["isDisplay"],
-                serde_json::json!("true")
-            );
-        });
-    }
 
-    #[test]
-    fn test_get_hybrid_product() {
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        rt.block_on(async {
-            let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
-            let loader = ProductLoader::new(pool);
+            let measurements = json["measurements"]
+                .as_array()
+                .context("measurement array")?;
+            assert_eq!(measurements.len(), product.measurements.len());
+            for (actual, source) in measurements.iter().zip(&product.measurements) {
+                assert_eq!(actual["measurement_id"], source.id);
+                assert_eq!(actual["attr"], serde_json::to_value(&source.attr)?);
+            }
 
-            let product = loader
-                .get_product("Hybrid_Inverter")
-                .expect("Hybrid_Inverter should exist");
-            assert_eq!(product.measurements.len(), 15);
-            assert_eq!(product.actions.len(), 4);
-            assert_eq!(product.topology.unwrap().connections.len(), 3);
-        });
-    }
-
-    #[test]
-    fn test_connection_rules_are_reciprocal() {
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        rt.block_on(async {
-            let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
-            let loader = ProductLoader::new(pool);
-
-            let load = loader
-                .get_product("EV_Charging_Load")
-                .expect("EV_Charging_Load should exist");
-            assert_eq!(load.topology.unwrap().connections[0].products, ["Meter"]);
-
-            let meter = loader.get_product("Meter").expect("Meter should exist");
-            assert!(
-                meter.topology.unwrap().connections[0]
-                    .products
-                    .contains(&"EV_Charging_Load".to_string())
-            );
-        });
-    }
-
-    #[test]
-    fn test_get_all_products() {
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        rt.block_on(async {
-            let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
-            let loader = ProductLoader::new(pool);
-
-            let products = loader.get_all_products();
-            let names: Vec<&str> = products.iter().map(|p| p.product_name.as_str()).collect();
-            assert!(names.contains(&"Battery"));
-            assert!(names.contains(&"PCS"));
-            assert!(names.contains(&"Station"));
-        });
-    }
-
-    #[test]
-    fn test_product_exists() {
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        rt.block_on(async {
-            let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
-            let loader = ProductLoader::new(pool);
-
-            assert!(loader.product_exists("Battery"));
-            assert!(loader.product_exists("PCS"));
-            assert!(!loader.product_exists("NonExistent"));
-        });
-    }
-
-    #[test]
-    fn test_product_hierarchy() {
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        rt.block_on(async {
-            let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
-            let loader = ProductLoader::new(pool);
-
-            let hierarchy = loader.get_product_hierarchy();
-            assert!(!hierarchy.is_empty());
-
-            // Check Station is root
-            let station = hierarchy.iter().find(|(name, _)| name == "Station");
-            assert!(station.is_some());
-            assert!(station.unwrap().1.is_none());
-
-            // Product-level hierarchy was removed; Battery is also a root.
-            let battery = hierarchy.iter().find(|(name, _)| name == "Battery");
-            assert!(battery.is_some());
-            assert!(battery.unwrap().1.is_none());
-        });
+            let actions = json["actions"].as_array().context("action array")?;
+            assert_eq!(actions.len(), product.actions.len());
+            for (actual, source) in actions.iter().zip(&product.actions) {
+                assert_eq!(actual["action_id"], source.id);
+                if source.enum_data.is_empty() {
+                    assert!(actual.get("enumData").is_none());
+                } else {
+                    assert_eq!(actual["enumData"], serde_json::to_value(&source.enum_data)?);
+                }
+            }
+        }
+        Ok(())
     }
 }

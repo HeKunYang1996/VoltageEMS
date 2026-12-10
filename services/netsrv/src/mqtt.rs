@@ -21,7 +21,7 @@ use tokio::time::{self, Duration};
 use tokio_util::sync::CancellationToken;
 use tracing::{error, info, warn};
 
-use voltage_rtdb::Rtdb;
+use voltage_rtdb::{Rtdb, measurement_enum_view};
 
 use crate::models::{
     CommandReply, FuncRequest, InstSyncItem, InstSyncProperty, InstSyncReply, ReadReply,
@@ -305,13 +305,27 @@ async fn handle_read(state: Arc<AppState>, payload: Bytes) {
     let device_for_redis = req.device.replace('_', " ");
     let redis_key = format!("{}:{}:{}", req.source, device_for_redis, req.data_type);
 
-    let value = match &req.field {
+    let mut enum_view;
+    let enum_points = if req.source == "inst"
+        && req.data_type == "M"
+        && let Ok(instance_id) = device_for_redis.parse::<u32>()
+    {
+        enum_view = measurement_enum_view(state.rtdb.as_ref()).await;
+        enum_view.points_for(&state.sqlite, instance_id).await
+    } else {
+        None
+    };
+
+    let mut value = match &req.field {
         Some(field) => {
             match state.rtdb.hash_get(&redis_key, field).await {
                 Ok(Some(v)) => {
                     let mut map = serde_json::Map::new();
                     map.insert(field.clone(), parse_redis_value(&v));
                     serde_json::Value::Object(map)
+                },
+                Ok(None) if enum_points.is_some_and(|points| points.contains_key(field)) => {
+                    json!({ (field): null })
                 },
                 Ok(None) => {
                     warn!("Read: field '{}' not found in '{}'", field, redis_key);
@@ -324,7 +338,7 @@ async fn handle_read(state: Arc<AppState>, payload: Bytes) {
             }
         },
         None => match state.rtdb.hash_get_all(&redis_key).await {
-            Ok(map) if map.is_empty() => {
+            Ok(map) if map.is_empty() && enum_points.is_none_or(|points| points.is_empty()) => {
                 warn!("Read: key '{}' not found or empty", redis_key);
                 return;
             },
@@ -342,6 +356,23 @@ async fn handle_read(state: Arc<AppState>, payload: Bytes) {
             },
         },
     };
+
+    if let Some(points) = enum_points
+        && let Some(values) = value.as_object_mut()
+    {
+        for (point, value) in &mut *values {
+            if let Some(sample) = points.get(point)
+                && !value.is_null()
+            {
+                *value = json!(sample.key);
+            }
+        }
+        if req.field.is_none() {
+            for id in points.keys() {
+                values.entry(id.clone()).or_insert(serde_json::Value::Null);
+            }
+        }
+    }
 
     let reply = ReadReply {
         timestamp: Utc::now().timestamp(),
@@ -688,7 +719,7 @@ fn apply_packet_size_limit(options: &mut MqttOptions) {
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-fn parse_redis_value(bytes: &Bytes) -> serde_json::Value {
+pub(crate) fn parse_redis_value(bytes: &Bytes) -> serde_json::Value {
     if let Ok(s) = std::str::from_utf8(bytes) {
         if let Ok(n) = s.parse::<f64>() {
             return serde_json::json!(n);
@@ -728,14 +759,15 @@ mod tests {
     }
 
     #[test]
-    fn parses_single_point_write_without_restricting_source() {
-        let req: WriteRequest = serde_json::from_str(
-            r#"{"source":"future-source","device":"1","data_type":"A","key":"101","value":"123","msgId":"123456"}"#,
-        )
-        .unwrap();
-
-        assert_eq!(req.source, "future-source");
-        assert_eq!(req.msg_id, "123456");
+    fn forwards_single_point_write_with_the_original_fields() {
+        for value in [serde_json::json!(1), serde_json::json!("123")] {
+            let payload = serde_json::json!({
+                "source": "future-source", "device": "1", "data_type": "A",
+                "key": "101", "value": value, "msgId": "123456"
+            });
+            let request: WriteRequest = serde_json::from_value(payload.clone()).unwrap();
+            assert_eq!(serde_json::to_value(request).unwrap(), payload);
+        }
     }
 
     #[test]

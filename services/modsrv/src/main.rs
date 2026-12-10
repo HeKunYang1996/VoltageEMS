@@ -186,113 +186,27 @@ async fn main() -> Result<()> {
         None
     };
 
-    // Configure ShmDispatch with SHM components for M2C via shared memory
-    // ShmDispatch uses ArcSwapOption/OnceLock for delayed initialization
-    // ShmNotifier is shared between ShmDispatch and RuleScheduler for unified M2C dispatch
-    // Held only to keep the Arc alive while ShmDispatch borrows it; rule
-    // engine now consumes ShmDispatch directly, not the raw notifier.
-    let _shm_notifier: Option<Arc<tokio::sync::Mutex<voltage_rtdb_shm::ShmNotifier>>> =
-        if let Some(ref writer) = shm_action_writer {
-            // Set SHM action writer for direct M2C writes (+ store config for rebuild)
-            state
-                .shm_dispatch
-                .set_writer(Arc::clone(writer), shm_config.clone());
-            info!("ShmDispatch: SHM action writer configured");
+    if let Some(ref writer) = shm_action_writer {
+        state
+            .shm_dispatch
+            .set_writer(Arc::clone(writer), shm_config.clone());
+        info!("ShmDispatch: SHM action writer configured");
+    }
 
-            // Connect ShmNotifier for event-driven M2C dispatch (~1-2ms latency).
-            // connect_default() never returns Err (connect failure yields a degraded Ok),
-            // but handle the Err arm defensively: always call set_notifier so that the
-            // auto-reconnect logic inside ShmNotifier can activate on future notify() calls.
-            match voltage_rtdb_shm::ShmNotifier::connect_default().await {
-                Ok(notifier) => {
-                    let notifier = Arc::new(tokio::sync::Mutex::new(notifier));
-                    if state.shm_dispatch.set_notifier(Arc::clone(&notifier)) {
-                        info!("ShmDispatch: ShmNotifier configured for event-driven dispatch");
-                    }
-                    Some(notifier)
-                },
-                Err(e) => {
-                    // Defensive path: create a degraded notifier so set_notifier is always
-                    // called and auto-reconnect can activate when comsrv UDS becomes ready.
-                    info!(
-                        "ShmNotifier unavailable (UDS listener not ready), will auto-reconnect: {}",
-                        e
-                    );
-                    let notifier = Arc::new(tokio::sync::Mutex::new(
-                        voltage_rtdb_shm::ShmNotifier::disabled(),
-                    ));
-                    state.shm_dispatch.set_notifier(Arc::clone(&notifier));
-                    Some(notifier)
-                },
-            }
-        } else {
-            None
-        };
-
-    // Spawn SHM writer auto-rebuild task.
-    // When dispatch() detects a generation mismatch (comsrv restarted), it fires
-    // rebuild_trigger. This task re-opens the writer with exponential backoff,
-    // restoring M2C dispatch without a modsrv restart.
-    {
-        let rebuild_notify = state.shm_dispatch.rebuild_trigger();
-        let rebuild_dispatch = Arc::clone(&state.shm_dispatch);
-        let rebuild_pool = sqlite_pool.clone();
-        let rebuild_shm_config = shm_config.clone();
-        let rebuild_token = shutdown_token.clone();
-        tokio::spawn(async move {
-            loop {
-                tokio::select! {
-                    _ = rebuild_notify.notified() => {},
-                    _ = rebuild_token.cancelled() => break,
-                }
-                info!("SHM rebuild triggered — attempting to reopen writer...");
-                const MAX_RETRIES: u32 = 10;
-                const BASE_DELAY_MS: u64 = 1000;
-                const MAX_DELAY_MS: u64 = 15000;
-                let mut retry_count = 0u32;
-                let ok = loop {
-                    // Reload channel points (layout may have changed)
-                    let cp = voltage_rtdb_shm::ChannelPointCounts::load_from_db(&rebuild_pool)
-                        .await
-                        .unwrap_or_else(|e| {
-                            warn!("SHM rebuild: failed to load channel points: {}", e);
-                            voltage_rtdb_shm::ChannelPointCounts::new()
-                        });
-                    match voltage_rtdb_shm::ActionWriter::open(&rebuild_shm_config, &cp) {
-                        Ok(writer) => {
-                            let writer = Arc::new(writer);
-                            rebuild_dispatch
-                                .set_writer(Arc::clone(&writer), rebuild_shm_config.clone());
-                            info!("SHM rebuild: writer restored successfully");
-                            break true;
-                        },
-                        Err(e) if retry_count < MAX_RETRIES => {
-                            let delay = (BASE_DELAY_MS * 2u64.pow(retry_count)).min(MAX_DELAY_MS);
-                            info!(
-                                "SHM rebuild retry {}/{} in {}ms: {}",
-                                retry_count + 1,
-                                MAX_RETRIES,
-                                delay,
-                                e
-                            );
-                            tokio::time::sleep(Duration::from_millis(delay)).await;
-                            retry_count += 1;
-                        },
-                        Err(e) => {
-                            warn!(
-                                "SHM rebuild failed after {} retries: {}. \
-                                 Will retry on next generation mismatch.",
-                                MAX_RETRIES, e
-                            );
-                            break false;
-                        },
-                    }
-                };
-                if ok {
-                    info!("SHM auto-rebuild complete — M2C dispatch restored");
-                }
-            }
-        });
+    if is_shm_available(&shm_config) {
+        let socket = shm_config.m2c_socket_path();
+        match voltage_rtdb_shm::ShmNotifier::connect(&socket).await {
+            Ok(notifier) => {
+                state
+                    .shm_dispatch
+                    .set_notifier(Arc::new(tokio::sync::Mutex::new(notifier)));
+            },
+            Err(error) => warn!(
+                "Could not configure M2C notifier at {}: {}",
+                socket.display(),
+                error
+            ),
+        }
     }
 
     // Spawn SHM canonical-path inode watcher.
@@ -313,7 +227,7 @@ async fn main() -> Result<()> {
     // inode, swap into ShmDispatch via set_writer).
     {
         use std::os::unix::fs::MetadataExt;
-        const WATCH_INTERVAL: Duration = Duration::from_secs(5);
+        const WATCH_INTERVAL: Duration = Duration::from_secs(1);
 
         let watch_notify = state.shm_dispatch.rebuild_trigger();
         let watch_path = shm_config.path().to_path_buf();
@@ -402,6 +316,12 @@ async fn main() -> Result<()> {
             shutdown_token.clone(),
         );
     }
+
+    let enum_projection = {
+        let manager = Arc::clone(&state.instance_manager);
+        let shutdown = shutdown_token.clone();
+        tokio::spawn(async move { manager.run_measurement_enum_projection(shutdown).await })
+    };
 
     // Load max_concurrency from global config (SQLite key-value table)
     let max_concurrency: usize = sqlx::query_scalar::<_, String>(
@@ -561,6 +481,81 @@ async fn main() -> Result<()> {
 
     let scheduler = Arc::new(scheduler);
 
+    // Reopen the action writer and rule reader together after a layout swap.
+    // When dispatch() detects a generation mismatch (comsrv restarted), it fires
+    // rebuild_trigger. This task re-opens the writer with exponential backoff,
+    // restoring M2C dispatch without a modsrv restart.
+    {
+        let rebuild_notify = state.shm_dispatch.rebuild_trigger();
+        let rebuild_dispatch = Arc::clone(&state.shm_dispatch);
+        let rebuild_pool = sqlite_pool.clone();
+        let rebuild_shm_config = shm_config.clone();
+        let rebuild_token = shutdown_token.clone();
+        let rebuild_scheduler = Arc::clone(&scheduler);
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = rebuild_notify.notified() => {},
+                    _ = rebuild_token.cancelled() => break,
+                }
+                info!("SHM rebuild triggered — attempting to reopen writer...");
+                const MAX_RETRIES: u32 = 10;
+                const BASE_DELAY_MS: u64 = 1000;
+                const MAX_DELAY_MS: u64 = 15000;
+                let mut retry_count = 0u32;
+                let ok = loop {
+                    // Reload channel points (layout may have changed)
+                    let cp = voltage_rtdb_shm::ChannelPointCounts::load_from_db(&rebuild_pool)
+                        .await
+                        .unwrap_or_else(|e| {
+                            warn!("SHM rebuild: failed to load channel points: {}", e);
+                            voltage_rtdb_shm::ChannelPointCounts::new()
+                        });
+                    let opened = voltage_rtdb_shm::ActionWriter::open(&rebuild_shm_config, &cp)
+                        .and_then(|writer| {
+                            UnifiedReader::open(&rebuild_shm_config, &cp)
+                                .map(|reader| (writer, reader))
+                        });
+                    match opened {
+                        Ok((writer, reader)) => {
+                            let slot_index = writer.channel_slot_index();
+                            rebuild_dispatch
+                                .set_writer(Arc::new(writer), rebuild_shm_config.clone());
+                            rebuild_scheduler
+                                .refresh_shared_layout(Arc::new(reader), slot_index)
+                                .await;
+                            info!("SHM rebuild: writer restored successfully");
+                            break true;
+                        },
+                        Err(e) if retry_count < MAX_RETRIES => {
+                            let delay = (BASE_DELAY_MS * 2u64.pow(retry_count)).min(MAX_DELAY_MS);
+                            info!(
+                                "SHM rebuild retry {}/{} in {}ms: {}",
+                                retry_count + 1,
+                                MAX_RETRIES,
+                                delay,
+                                e
+                            );
+                            tokio::time::sleep(Duration::from_millis(delay)).await;
+                            retry_count += 1;
+                        },
+                        Err(e) => {
+                            warn!(
+                                "SHM rebuild failed after {} retries: {}. \
+                                 Will retry on next generation mismatch.",
+                                MAX_RETRIES, e
+                            );
+                            break false;
+                        },
+                    }
+                };
+                if ok {
+                    info!("SHM auto-rebuild complete — M2C dispatch restored");
+                }
+            }
+        });
+    }
+
     info!(
         "Rule scheduler: tick_ms={}, max_concurrency={}",
         tick_ms, max_concurrency
@@ -710,6 +705,8 @@ async fn main() -> Result<()> {
             error!("Server shutdown timed out");
         },
     }
+
+    let _ = tokio::time::timeout(shutdown_timeout, enum_projection).await;
 
     // Wait for scheduler to stop
     match tokio::time::timeout(shutdown_timeout, scheduler_handle).await {

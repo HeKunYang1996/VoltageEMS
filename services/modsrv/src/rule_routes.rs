@@ -141,6 +141,9 @@ pub enum PeriodType {
     /// Quarterly period (resets on Q1/Q2/Q3/Q4 start)
     #[serde(rename = "quarterly")]
     Quarterly,
+    /// Yearly period (resets on January 1 at midnight local time)
+    #[serde(rename = "yearly")]
+    Yearly,
 }
 
 /// PeriodDelta node configuration for Swagger documentation
@@ -165,8 +168,8 @@ pub struct PeriodDeltaNodeSchema {
     /// Output variable - period delta result (e.g., daily charge energy)
     pub output: RuleVariableSchema,
 
-    /// Period type: daily, weekly, monthly, or quarterly
-    #[cfg_attr(feature = "swagger-ui", schema(example = "daily"))]
+    /// Period type: daily, weekly, monthly, quarterly, or yearly
+    #[cfg_attr(feature = "swagger-ui", schema(value_type = PeriodType, example = "yearly"))]
     pub period: String,
 
     /// Output wires to next node(s)
@@ -236,8 +239,8 @@ pub struct PeriodDeltaConfigSchema {
     /// Output variable (period delta destination, e.g., daily charge energy)
     pub output: RuleVariableSchema,
 
-    /// Period: "daily" | "weekly" | "monthly" | "quarterly"
-    #[cfg_attr(feature = "swagger-ui", schema(example = "daily"))]
+    /// Period: "daily" | "weekly" | "monthly" | "quarterly" | "yearly"
+    #[cfg_attr(feature = "swagger-ui", schema(value_type = PeriodType, example = "yearly"))]
     pub period: String,
 
     /// Wires to next nodes

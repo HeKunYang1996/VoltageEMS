@@ -210,6 +210,11 @@ impl KeySpaceConfig {
         format!("{}:{}:M", self.inst_prefix, instance_id)
     }
 
+    /// Shared snapshot used by instance measurement WebSocket and MQTT delivery.
+    pub fn measurement_enum_snapshot_key(&self) -> String {
+        format!("{}:measurement_enum_snapshot", self.inst_prefix)
+    }
+
     /// Build instance action key: inst:{instance_id}:A
     pub fn instance_action_key(&self, instance_id: u32) -> String {
         format!("{}:{}:A", self.inst_prefix, instance_id)

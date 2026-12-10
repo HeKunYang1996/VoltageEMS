@@ -24,9 +24,7 @@ jobs:
           submodules: true
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
+        uses: ./.github/actions/setup-rust-toolchain
 
       - name: Install Protoc
         uses: arduino/setup-protoc@v3
@@ -104,9 +102,9 @@ jobs:
           echo "Building version $VERSION for ${{ matrix.arch }}"
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: ./.github/actions/setup-rust-toolchain
         with:
-          targets: ${{ matrix.target }}
+          target: ${{ matrix.target }}
 
       - name: Cache Cargo Dependencies
         uses: actions/cache@v4
@@ -203,7 +201,7 @@ jobs:
       matrix:
         include:
           - target: aarch64-apple-darwin
-            os: macos-14
+            os: macos-15
             name: darwin-aarch64
             archive: tar.gz
           - target: x86_64-pc-windows-msvc
@@ -217,9 +215,9 @@ jobs:
           submodules: true
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: ./.github/actions/setup-rust-toolchain
         with:
-          targets: ${{ matrix.target }}
+          target: ${{ matrix.target }}
 
       - name: Cache Cargo Dependencies
         uses: actions/cache@v4

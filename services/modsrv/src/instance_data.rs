@@ -7,6 +7,7 @@
 
 use crate::error::ModSrvError;
 use crate::infra::shm_dispatch::DispatchOutcome;
+use crate::measurement_enums::effective_enum_options;
 use anyhow::{Result, anyhow};
 use std::collections::HashMap;
 use tracing::{debug, error, warn};
@@ -136,7 +137,12 @@ impl<R: Rtdb + 'static> InstanceManager<R> {
         .bind(instance_id as i64)
         .fetch_all(&self.pool);
 
-        let (m_routing_rows, a_routing_rows) = tokio::try_join!(m_routing_query, a_routing_query)?;
+        let (m_routing_rows, a_routing_rows, measurement_overrides, action_overrides) = tokio::try_join!(
+            async { Ok::<_, anyhow::Error>(m_routing_query.await?) },
+            async { Ok::<_, anyhow::Error>(a_routing_query.await?) },
+            self.measurement_enum_overrides(instance_id),
+            self.action_enum_overrides(instance_id),
+        )?;
 
         // 3. Merge: product point definitions + routing data
         let mut m_routing_map: HashMap<u32, _> =
@@ -164,6 +170,12 @@ impl<R: Rtdb + 'static> InstanceManager<R> {
                     name: mp.name.clone(),
                     unit: mp.unit.clone(),
                     description: mp.description.clone(),
+                    value_type: mp.value_type.clone(),
+                    enum_data: effective_enum_options(
+                        &mp.enum_data,
+                        measurement_overrides.get(&mp.measurement_id),
+                    ),
+                    attr: mp.attr.clone(),
                     routing,
                 }
             })
@@ -194,6 +206,11 @@ impl<R: Rtdb + 'static> InstanceManager<R> {
                     name: ap.name.clone(),
                     unit: ap.unit.clone(),
                     description: ap.description.clone(),
+                    value_type: ap.value_type.clone(),
+                    enum_data: effective_enum_options(
+                        &ap.enum_data,
+                        action_overrides.get(&ap.action_id),
+                    ),
                     routing,
                 }
             })
@@ -208,6 +225,8 @@ impl<R: Rtdb + 'static> InstanceManager<R> {
                 name: pt.name.clone(),
                 unit: pt.unit.clone(),
                 description: pt.description.clone(),
+                value_type: pt.value_type.clone(),
+                enum_data: pt.enum_data.clone(),
                 value: instance_props_by_id.remove(&pt.property_id),
             })
             .collect();
@@ -377,6 +396,17 @@ impl<R: Rtdb + 'static> InstanceManager<R> {
             None
         };
 
+        self.execute_action_with_target(instance_id, action_id, value, m2c_target)
+            .await
+    }
+
+    pub(crate) async fn execute_action_with_target(
+        &self,
+        instance_id: u32,
+        action_id: &str,
+        value: f64,
+        m2c_target: Option<voltage_routing::M2CTarget>,
+    ) -> crate::error::Result<()> {
         // M2C control gate: reject writes to offline channels before they hit
         // the routing/SHM path. Without this the command is silently dropped
         // by the device while modsrv thinks the write succeeded.
@@ -557,11 +587,15 @@ impl<R: Rtdb + 'static> InstanceManager<R> {
             }
         });
 
+        let enum_overrides = self.measurement_enum_overrides(instance_id).await?;
         Ok(InstanceMeasurementPoint {
             measurement_id: mp.measurement_id,
             name: mp.name.clone(),
             unit: mp.unit.clone(),
             description: mp.description.clone(),
+            value_type: mp.value_type.clone(),
+            enum_data: effective_enum_options(&mp.enum_data, enum_overrides.get(&point_id)),
+            attr: mp.attr.clone(),
             routing,
         })
     }
@@ -571,7 +605,7 @@ impl<R: Rtdb + 'static> InstanceManager<R> {
         &self,
         instance_id: u32,
         point_id: u32,
-    ) -> Result<crate::dto::InstanceActionPoint> {
+    ) -> crate::error::Result<crate::dto::InstanceActionPoint> {
         use crate::dto::{InstanceActionPoint, PointRouting};
 
         // 1. Get product_name and product definition
@@ -579,14 +613,11 @@ impl<R: Rtdb + 'static> InstanceManager<R> {
             "SELECT product_name FROM instances WHERE instance_id = ?",
         )
         .bind(instance_id as i64)
-        .fetch_one(&self.pool)
-        .await
-        .map_err(|e| anyhow!("Instance {} not found: {}", instance_id, e))?;
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or_else(|| ModSrvError::InstanceNotFound(instance_id.to_string()))?;
 
-        let product = self
-            .product_loader
-            .get_product(&product_name)
-            .map_err(|e| anyhow!("Product '{}' not found: {}", product_name, e))?;
+        let product = self.product_loader.get_product(&product_name)?;
 
         // 2. Find the action point in built-in product
         let ap = product
@@ -594,11 +625,9 @@ impl<R: Rtdb + 'static> InstanceManager<R> {
             .iter()
             .find(|a| a.action_id == point_id)
             .ok_or_else(|| {
-                anyhow!(
-                    "Action point {} not found in product '{}'",
-                    point_id,
-                    product_name
-                )
+                ModSrvError::InvalidData(format!(
+                    "Action point {point_id} not found in product '{product_name}'"
+                ))
             })?;
 
         // 3. Query routing for this specific point
@@ -641,11 +670,19 @@ impl<R: Rtdb + 'static> InstanceManager<R> {
             }
         });
 
+        let overrides = if ap.value_type == "enum" {
+            self.action_enum_override(instance_id, point_id).await?
+        } else {
+            None
+        };
+
         Ok(InstanceActionPoint {
             action_id: ap.action_id,
             name: ap.name.clone(),
             unit: ap.unit.clone(),
             description: ap.description.clone(),
+            value_type: ap.value_type.clone(),
+            enum_data: effective_enum_options(&ap.enum_data, overrides.as_ref()),
             routing,
         })
     }

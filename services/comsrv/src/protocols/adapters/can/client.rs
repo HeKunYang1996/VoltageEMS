@@ -2,6 +2,7 @@
 //!
 //! Implements the protocol layer's Protocol traits for LYNK CAN communication.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
@@ -12,9 +13,8 @@ use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
 use voltage_model::PointType;
 
-use crate::protocols::core::data::{DataBatch, DataPoint};
+use crate::protocols::core::data::DataBatch;
 use crate::protocols::core::error::{GatewayError, Result};
-use crate::protocols::core::quality::Quality;
 use crate::protocols::core::slot::SlotStore;
 
 use async_trait::async_trait;
@@ -67,8 +67,8 @@ pub struct CanClient {
     // Point manager
     point_manager: Arc<PointManager>,
 
-    // Slot store for cached data (Vec+Index, lock-free reads)
-    slot_store: Arc<SlotStore>,
+    // Each point type has its own lock-free value cache.
+    slot_stores: Arc<HashMap<PointType, SlotStore>>,
 }
 
 impl CanClient {
@@ -93,8 +93,7 @@ impl CanClient {
             event_handler: None,
             frame_cache: Arc::new(RwLock::new(CanFrameCache::new())),
             point_manager: Arc::new(point_manager),
-            // Start with empty SlotStore, will be rebuilt in start_events()
-            slot_store: Arc::new(SlotStore::empty()),
+            slot_stores: Arc::new(HashMap::new()),
         }
     }
 
@@ -276,18 +275,23 @@ impl CanClient {
     }
 
     /// Start the data reading task.
-    fn start_read_task(&mut self) -> Result<()> {
-        // Build SlotStore with actual point IDs now that all points are known
-        let point_ids = self.point_manager.point_ids();
-        self.slot_store = Arc::new(SlotStore::from_points(&point_ids, PointType::Telemetry));
+    fn start_read_task(&mut self) {
+        let mut ids_by_type = HashMap::<PointType, Vec<u32>>::new();
+        for (point_type, point_id) in self.point_manager.point_ids() {
+            ids_by_type.entry(point_type).or_default().push(point_id);
+        }
+        self.slot_stores = Arc::new(
+            ids_by_type
+                .into_iter()
+                .map(|(point_type, ids)| (point_type, SlotStore::from_points(&ids, point_type)))
+                .collect(),
+        );
 
         let is_connected = Arc::clone(&self.is_connected);
         let frame_cache = Arc::clone(&self.frame_cache);
         let point_manager = Arc::clone(&self.point_manager);
-        let slot_store = Arc::clone(&self.slot_store);
+        let slot_stores = Arc::clone(&self.slot_stores);
         let read_count = Arc::clone(&self.read_count);
-        let error_count = Arc::clone(&self.error_count);
-        let last_error = Arc::clone(&self.last_error);
         let event_tx = self.event_tx.clone();
         let event_handler = self.event_handler.clone();
         let read_interval = self.config.data_read_interval_ms;
@@ -309,7 +313,7 @@ impl CanClient {
                 // Apply mappings to decode cached frames.
                 // Scope the read lock so it's dropped before any .await calls below,
                 // preventing potential deadlocks if the handler tries to acquire a write lock.
-                let mapping_result = {
+                let batch = {
                     let cache = frame_cache.read().await;
 
                     #[cfg(feature = "tracing-support")]
@@ -328,66 +332,28 @@ impl CanClient {
                     // cache (RwLockReadGuard) is dropped here
                 };
 
-                match mapping_result {
-                    Ok(decoded_points) => {
-                        #[cfg(feature = "tracing-support")]
-                        tracing::info!("Decoded {} points from frame cache", decoded_points.len());
+                if batch.is_empty() {
+                    #[cfg(feature = "tracing-support")]
+                    tracing::warn!("No points decoded from frame cache");
+                    continue;
+                }
 
-                        if decoded_points.is_empty() {
-                            #[cfg(feature = "tracing-support")]
-                            tracing::warn!("No points decoded from frame cache");
-                            continue;
-                        }
+                for point in &batch {
+                    if let Some(store) = slot_stores.get(&point.point_type) {
+                        store.update(point.id, point.value.clone(), point.quality);
+                    }
+                }
 
-                        // Pre-allocate batch and update slot store (lock-free)
-                        let mut batch = DataBatch::with_capacity(decoded_points.len());
+                read_count.fetch_add(1, Ordering::Relaxed);
 
-                        for (point_id, value) in decoded_points {
-                            #[cfg(feature = "tracing-support")]
-                            tracing::debug!("  Point {}: {:?}", point_id, value);
+                #[cfg(feature = "tracing-support")]
+                tracing::info!("Sending CAN data batch with {} points", batch.len());
 
-                            // Update slot store (lock-free atomic operation)
-                            slot_store.update(point_id, value.clone(), Quality::Good);
+                let batch = Arc::new(batch);
+                let _ = event_tx.send(DataEvent::DataUpdate(Arc::clone(&batch)));
 
-                            // Add to batch for event dispatch
-                            let data_point = DataPoint::new(point_id, PointType::Telemetry, value);
-                            batch.add(data_point);
-                        }
-
-                        if !batch.is_empty() {
-                            read_count.fetch_add(1, Ordering::Relaxed);
-
-                            #[cfg(feature = "tracing-support")]
-                            tracing::info!(
-                                "Sending batch with {} data points to event system",
-                                batch.len()
-                            );
-
-                            // Send event (broadcast is sync, not async)
-                            // Arc wrap for zero-copy sharing between event_tx and handler
-                            #[cfg(feature = "tracing-support")]
-                            tracing::debug!("Sending DataUpdate event via event_tx");
-                            let batch_arc = Arc::new(batch);
-                            let _ = event_tx.send(DataEvent::DataUpdate(Arc::clone(&batch_arc)));
-
-                            // Call handler (no lock held — safe to .await)
-                            if let Some(ref handler) = event_handler {
-                                #[cfg(feature = "tracing-support")]
-                                tracing::debug!("Calling on_data_update handler");
-                                handler.on_data_update(batch_arc).await;
-                            } else {
-                                #[cfg(feature = "tracing-support")]
-                                tracing::warn!("No event_handler available");
-                            }
-                        }
-                    },
-                    Err(e) => {
-                        #[cfg(feature = "tracing-support")]
-                        tracing::error!("Failed to apply mappings: {}", e);
-                        last_error
-                            .store(Some(Arc::new(format!("Failed to apply mappings: {}", e))));
-                        error_count.fetch_add(1, Ordering::Relaxed);
-                    },
+                if let Some(ref handler) = event_handler {
+                    handler.on_data_update(batch).await;
                 }
             }
 
@@ -396,7 +362,6 @@ impl CanClient {
         });
 
         self.read_handle = Some(handle);
-        Ok(())
     }
 }
 
@@ -474,7 +439,7 @@ impl ProtocolClient for CanClient {
 
         // Start receive and read tasks
         self.start_receive_task()?;
-        self.start_read_task()?;
+        self.start_read_task();
 
         Ok(())
     }
@@ -502,8 +467,10 @@ impl ProtocolClient for CanClient {
     }
 
     async fn poll_once(&mut self) -> PollResult {
-        // CAN protocol is event-driven, export all cached data from slot store
-        let batch = self.slot_store.export_all();
+        let mut batch = DataBatch::new();
+        for store in self.slot_stores.values() {
+            batch.merge(store.export_all());
+        }
         PollResult::success(batch)
     }
 
@@ -683,5 +650,67 @@ impl ChannelRuntime for CanClient {
 
     fn connection_state(&self) -> ConnectionState {
         <Self as Protocol>::connection_state(self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::config::{CanDataType, CanPoint};
+    use super::*;
+
+    #[tokio::test]
+    async fn same_id_telemetry_and_signal_keep_their_types() -> anyhow::Result<()> {
+        let mut client = CanClient::new(CanConfig::default(), 2, "lynk".into());
+        client.add_points(vec![
+            CanPoint {
+                point_id: 7,
+                point_type: PointType::Telemetry,
+                can_id: 0x355,
+                byte_offset: 0,
+                bit_position: 0,
+                bit_length: 16,
+                data_type: CanDataType::UInt16,
+                scale: 1.0,
+                offset: 0.0,
+            },
+            CanPoint {
+                point_id: 7,
+                point_type: PointType::Signal,
+                can_id: 0x35A,
+                byte_offset: 1,
+                bit_position: 4,
+                bit_length: 2,
+                data_type: CanDataType::UInt8,
+                scale: 1.0,
+                offset: 0.0,
+            },
+        ])?;
+        {
+            let mut cache = client.frame_cache.write().await;
+            cache.update(0x355, &[75, 0]);
+            cache.update(0x35A, &[0, 0x20]);
+        }
+        let mut events = EventDrivenProtocol::subscribe(&client);
+        client.is_connected.store(true, Ordering::SeqCst);
+        client.start_read_task();
+
+        let event =
+            tokio::time::timeout(std::time::Duration::from_secs(2), events.recv()).await??;
+        let poll = ProtocolClient::poll_once(&mut client).await;
+        ProtocolClient::disconnect(&mut client).await?;
+        let DataEvent::DataUpdate(batch) = event else {
+            anyhow::bail!("expected a CAN data event");
+        };
+
+        for batch in [batch.as_ref(), &poll.data] {
+            assert_eq!(batch.len(), 2);
+            assert!(batch.iter().any(|point| point.id == 7
+                && point.point_type == PointType::Telemetry
+                && point.value.as_f64() == Some(75.0)));
+            assert!(batch.iter().any(|point| point.id == 7
+                && point.point_type == PointType::Signal
+                && point.value.as_f64() == Some(2.0)));
+        }
+        Ok(())
     }
 }

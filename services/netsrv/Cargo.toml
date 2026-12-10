@@ -56,5 +56,8 @@ workspace-hack = { version = "0.1", path = "../../workspace-hack" }
 [features]
 swagger-ui = ["utoipa-swagger-ui"]
 
+[dev-dependencies]
+tempfile = { workspace = true }
+
 [lints]
 workspace = true

@@ -43,8 +43,8 @@ use crate::api::routing_query_handlers::{get_instance_routing_handler, get_routi
 
 use crate::api::single_point_handlers::{
     delete_action_routing, delete_measurement_routing, get_action_point, get_measurement_point,
-    toggle_action_routing, toggle_measurement_routing, upsert_action_routing,
-    upsert_measurement_routing,
+    replace_action_enum_values, replace_measurement_enum_values, toggle_action_routing,
+    toggle_measurement_routing, upsert_action_routing, upsert_measurement_routing,
 };
 
 use crate::api::property_handlers::{delete_property, upsert_property};
@@ -81,10 +81,12 @@ use common::admin_api::{get_log_level, list_log_files, set_log_level, view_log_f
         crate::api::routing_management_handlers::validate_instance_routing,
         // Single point routing handlers
         crate::api::single_point_handlers::get_measurement_point,
+        crate::api::single_point_handlers::replace_measurement_enum_values,
         crate::api::single_point_handlers::upsert_measurement_routing,
         crate::api::single_point_handlers::delete_measurement_routing,
         crate::api::single_point_handlers::toggle_measurement_routing,
         crate::api::single_point_handlers::get_action_point,
+        crate::api::single_point_handlers::replace_action_enum_values,
         crate::api::single_point_handlers::upsert_action_routing,
         crate::api::single_point_handlers::delete_action_routing,
         crate::api::single_point_handlers::toggle_action_routing,
@@ -201,6 +203,10 @@ pub fn create_routes(state: Arc<AppState>) -> Router {
             get(get_measurement_point),
         )
         .route(
+            "/api/instances/{id}/measurements/{point_id}/enum-data",
+            axum::routing::put(replace_measurement_enum_values),
+        )
+        .route(
             "/api/instances/{id}/measurements/{point_id}/routing",
             axum::routing::put(upsert_measurement_routing)
                 .delete(delete_measurement_routing)
@@ -209,6 +215,10 @@ pub fn create_routes(state: Arc<AppState>) -> Router {
         .route(
             "/api/instances/{id}/actions/{point_id}",
             get(get_action_point),
+        )
+        .route(
+            "/api/instances/{id}/actions/{point_id}/enum-data",
+            axum::routing::put(replace_action_enum_values),
         )
         .route(
             "/api/instances/{id}/actions/{point_id}/routing",

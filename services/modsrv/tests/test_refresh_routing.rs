@@ -50,7 +50,7 @@ async fn insert_action_routing(pool: &SqlitePool) {
     sqlx::query(
         "INSERT OR IGNORE INTO instances \
          (instance_id, instance_name, product_name) \
-         VALUES (1, 'inst1', 'Battery')",
+         VALUES (1, 'inst1', 'test_product')",
     )
     .execute(pool)
     .await

@@ -122,7 +122,8 @@ async fn test_dispatch_delivered() {
     let writer = Arc::new(ActionWriter::open(&config, &channel_points).unwrap());
 
     // Set up UDS notifier
-    let sock_path = temp_dir.path().join("dispatch_delivered.sock");
+    let sock_path = config.m2c_socket_path();
+    assert_eq!(sock_path.parent(), config.path().parent());
     let sock_str = sock_path.to_str().unwrap().to_string();
     let _listener = spawn_uds_listener(&sock_str).await;
     // Give the listener a moment to bind
@@ -136,6 +137,7 @@ async fn test_dispatch_delivered() {
     let dispatch = ShmDispatch::new();
     dispatch.set_writer(writer, config.clone());
     dispatch.set_notifier(notifier);
+    assert!(dispatch.is_notifier_connected().await);
 
     // Dispatch an action value
     let ctx = make_route_ctx();

@@ -1521,6 +1521,65 @@ async fn test_set_channel_enabled_handler() {
 }
 
 #[tokio::test]
+async fn enabling_channel_refreshes_shm_for_points_saved_without_auto_reload() {
+    use voltage_model::PointType;
+    use voltage_rtdb_shm::{
+        ChannelPointCounts, ChannelToSlotIndex, SharedConfig, ShmHandle, UnifiedWriter,
+    };
+
+    let pool = create_test_sqlite_pool().await;
+    sqlx::query(
+        "INSERT INTO channels (channel_id, name, protocol, enabled, config)
+                 VALUES (321, 'SHM test', 'virtual', 0, '{}')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let config = SharedConfig::default()
+        .with_path(temp.path().join("test.shm"))
+        .with_max_slots(16);
+    let counts = ChannelPointCounts::load_from_db(&pool).await.unwrap();
+    let writer = UnifiedWriter::create(&config, &counts).unwrap();
+    let index = ChannelToSlotIndex::from_unified_writer(&writer);
+    let handle = Arc::new(ShmHandle::new(config, writer, index));
+    let manager = Arc::new(ChannelManager::with_shared_memory(
+        crate::test_utils::create_test_rtdb(),
+        crate::test_utils::create_test_routing_cache(),
+        pool.clone(),
+        Some(Arc::clone(&handle)),
+        None,
+    ));
+    let app = create_test_api_with_pool(manager, pool).await;
+
+    let batch = Request::builder()
+        .method("POST")
+        .uri("/api/channels/321/points/batch?auto_reload=false")
+        .header("content-type", "application/json")
+        .body(Body::from(
+            json!({
+                "create": [{"point_type":"A", "point_id":3, "data":{"signal_name":"Power Set"}}]
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    let response = app.clone().oneshot(batch).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_json_field(&extract_json(response).await, "/data/succeeded", json!(1));
+    assert!(handle.matches_layout(&counts));
+
+    let enable = Request::builder()
+        .method("PUT")
+        .uri("/api/channels/321/enabled")
+        .header("content-type", "application/json")
+        .body(Body::from(r#"{"enabled":true}"#))
+        .unwrap();
+    assert_eq!(app.oneshot(enable).await.unwrap().status(), StatusCode::OK);
+    let layout = handle.layout_arc().unwrap();
+    assert!(layout.index.lookup(321, PointType::Adjustment, 3).is_some());
+}
+
+#[tokio::test]
 async fn test_set_channel_disabled() {
     let channel_manager = Arc::new(ChannelManager::new(
         crate::test_utils::create_test_rtdb(),

@@ -12,6 +12,7 @@
 
 pub mod error;
 pub mod keyspace;
+pub mod measurement_enums;
 pub mod product_lib;
 pub mod service_ports;
 pub mod sunspec;

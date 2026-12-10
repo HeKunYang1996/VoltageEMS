@@ -297,11 +297,7 @@ pub struct RuleScheduler<R: Rtdb, S: StateStore = voltage_calc::MemoryStateStore
     logger_manager: RuleLoggerManager,
     /// Maximum concurrent rule executions (default: 4)
     max_concurrency: usize,
-    /// SHM reader for direct OnChange snapshot reads (bypasses Redis lag).
-    /// None when running in test mode with MemoryRtdb.
-    shared_reader: Option<Arc<UnifiedReader>>,
-    /// Routing cache needed for SHM instance→channel reverse lookup.
-    /// Only set when `shared_reader` is Some.
+    /// Routing cache needed for SHM instance-to-channel reverse lookup.
     routing_cache: Option<Arc<RoutingCache>>,
     /// PointWatch fast path: receive events from PointWatchDispatcher.
     /// When present, `start()` selects on this channel alongside the
@@ -313,13 +309,10 @@ pub struct RuleScheduler<R: Rtdb, S: StateStore = voltage_calc::MemoryStateStore
     /// rebuilds the subscription index after loading. None in test mode or
     /// when PointWatch isn't wired in.
     ///
-    /// `pw_routing_cache` is stored separately from `routing_cache` because the
-    /// latter is only retained when SHM is available (gates SHM reverse lookup),
-    /// while PointWatch rebuild needs routing regardless of SHM presence.
     pw_dispatcher:
         Option<Arc<std::sync::Mutex<crate::point_watch_dispatcher::PointWatchDispatcher>>>,
     pw_routing_cache: Option<Arc<RoutingCache>>,
-    pw_channel_slot_index: Option<Arc<voltage_rtdb_shm::ChannelToSlotIndex>>,
+    pw_channel_slot_index: std::sync::RwLock<Option<Arc<voltage_rtdb_shm::ChannelToSlotIndex>>>,
     pw_bitmap: Option<Arc<voltage_rtdb_shm::SubscriptionBitmap>>,
 }
 
@@ -348,12 +341,11 @@ impl<R: Rtdb + 'static> RuleScheduler<R, voltage_calc::MemoryStateStore> {
             tick_ms,
             logger_manager: RuleLoggerManager::new(log_root),
             max_concurrency: 4,
-            shared_reader: None,
             routing_cache: None,
             watch_rx: None,
             pw_dispatcher: None,
             pw_routing_cache: None,
-            pw_channel_slot_index: None,
+            pw_channel_slot_index: std::sync::RwLock::new(None),
             pw_bitmap: None,
         }
     }
@@ -396,7 +388,6 @@ impl<R: Rtdb + 'static, S: StateStore + 'static> RuleScheduler<R, S> {
         if let Some(dispatch) = action_dispatch {
             executor = executor.with_action_dispatch(dispatch);
         }
-        let has_shm = shared_reader.is_some();
         Self {
             rtdb,
             executor: Arc::new(executor),
@@ -406,12 +397,11 @@ impl<R: Rtdb + 'static, S: StateStore + 'static> RuleScheduler<R, S> {
             tick_ms,
             logger_manager: RuleLoggerManager::new(log_root),
             max_concurrency: 4,
-            shared_reader,
-            routing_cache: if has_shm { Some(routing_cache) } else { None },
+            routing_cache: Some(routing_cache),
             watch_rx: None,
             pw_dispatcher: None,
             pw_routing_cache: None,
-            pw_channel_slot_index: None,
+            pw_channel_slot_index: std::sync::RwLock::new(None),
             pw_bitmap: None,
         }
     }
@@ -462,7 +452,7 @@ impl<R: Rtdb + 'static, S: StateStore + 'static> RuleScheduler<R, S> {
     ) {
         self.pw_dispatcher = Some(dispatcher);
         self.pw_routing_cache = Some(routing_cache);
-        self.pw_channel_slot_index = Some(channel_slot_index);
+        self.pw_channel_slot_index = std::sync::RwLock::new(Some(channel_slot_index));
         self.pw_bitmap = Some(bitmap);
     }
 
@@ -519,24 +509,42 @@ impl<R: Rtdb + 'static, S: StateStore + 'static> RuleScheduler<R, S> {
         info!("Rules reloading");
         let count = self.load_rules().await?;
 
-        if let (Some(disp), Some(routing), Some(slot_idx), Some(bitmap)) = (
-            &self.pw_dispatcher,
-            &self.pw_routing_cache,
-            &self.pw_channel_slot_index,
-            &self.pw_bitmap,
-        ) {
-            let rules = self.rules.read().await;
-            // Mutex poison only indicates a prior holder panicked; the inner
-            // dispatcher state is still valid, so recover via into_inner().
-            let mut d = disp.lock().unwrap_or_else(|p| p.into_inner());
-            d.rebuild_from_rules(&rules, routing, slot_idx, bitmap);
+        self.refresh_point_watch(None).await;
+        Ok(count)
+    }
+
+    /// Replace the rule reader and watch indexes after a shared memory layout swap.
+    pub async fn refresh_shared_layout(
+        &self,
+        reader: Arc<UnifiedReader>,
+        slot_index: voltage_rtdb_shm::ChannelToSlotIndex,
+    ) {
+        self.executor.replace_shared_reader(reader);
+        self.refresh_point_watch(Some(slot_index)).await;
+    }
+
+    async fn refresh_point_watch(&self, slot_index: Option<voltage_rtdb_shm::ChannelToSlotIndex>) {
+        let (Some(disp), Some(routing), Some(bitmap)) =
+            (&self.pw_dispatcher, &self.pw_routing_cache, &self.pw_bitmap)
+        else {
+            return;
+        };
+        let rules = self.rules.read().await;
+        let mut dispatcher = disp.lock().unwrap_or_else(|error| error.into_inner());
+        let mut current = self
+            .pw_channel_slot_index
+            .write()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(index) = slot_index {
+            *current = Some(Arc::new(index));
+        }
+        if let Some(index) = current.as_ref() {
+            dispatcher.rebuild_from_rules(&rules, routing, index, bitmap);
             info!(
                 "PointWatch subscription index rebuilt: {} (ch,pt) pairs subscribed",
-                d.subscription_count()
+                dispatcher.subscription_count()
             );
         }
-
-        Ok(count)
     }
 
     /// Start the scheduler loop
@@ -924,7 +932,9 @@ impl<R: Rtdb + 'static, S: StateStore + 'static> RuleScheduler<R, S> {
         subscriptions: &HashSet<PointRef>,
     ) -> HashMap<String, Option<f64>> {
         // Fast path: SHM direct read (zero Redis lag, ~10ns per point).
-        if let (Some(reader), Some(routing_cache)) = (&self.shared_reader, &self.routing_cache) {
+        if let (Some(reader), Some(routing_cache)) =
+            (self.executor.shared_reader(), &self.routing_cache)
+        {
             let mut out = HashMap::with_capacity(subscriptions.len());
             for pref in subscriptions {
                 let instance_type: u8 = match pref.point_type {

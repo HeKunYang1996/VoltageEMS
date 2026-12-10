@@ -289,8 +289,13 @@ async fn perform_channel_reload<R: Rtdb>(
     .map_err(|e| anyhow::anyhow!("Failed to load channel config: {}", e))?;
 
     let manager = &state.channel_manager;
+    manager.refresh_shm_layout().await?;
     if let Err(e) = manager.remove_channel(channel_id).await {
         tracing::warn!("Ch{} remove: {}", channel_id, e);
+    }
+
+    if !config.core.enabled {
+        return Ok(());
     }
 
     let entry = manager

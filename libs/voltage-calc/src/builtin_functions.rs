@@ -7,7 +7,7 @@ use crate::error::{CalcError, Result};
 use crate::state::{
     IntegrateState, MovingAvgState, PeriodDeltaState, RateOfChangeState, StateStore, state_key,
 };
-use chrono::{Datelike, Local, TimeZone, Utc};
+use chrono::{Datelike, Local, NaiveDate, TimeZone, Utc};
 use std::sync::Arc;
 use tracing::debug;
 
@@ -221,11 +221,12 @@ impl<S: StateStore> BuiltinFunctions<S> {
     /// - "weekly": Resets at Monday midnight local time
     /// - "monthly": Resets at 1st of month midnight
     /// - "quarterly": Resets at Q1/Q2/Q3/Q4 start
+    /// - "yearly": Resets at January 1 midnight local time
     ///
     /// # Arguments
     /// * `var_name` - Variable name for state tracking
     /// * `value` - Current cumulative value (e.g., total kWh)
-    /// * `period` - Period type: "daily", "weekly", "monthly", "quarterly"
+    /// * `period` - Period type: "daily", "weekly", "monthly", "quarterly", "yearly"
     ///
     /// # Returns
     /// Delta value (current - snapshot). On the first call (no period baseline
@@ -317,6 +318,7 @@ impl<S: StateStore> BuiltinFunctions<S> {
     /// - weekly: Monday midnight of current week
     /// - monthly: 1st of current month midnight
     /// - quarterly: 1st of current quarter (Jan/Apr/Jul/Oct) midnight
+    /// - yearly: January 1 of the current year at midnight
     fn get_period_start(now: chrono::DateTime<Utc>, period: &str) -> i64 {
         let local = now.with_timezone(&Local);
 
@@ -361,6 +363,11 @@ impl<S: StateStore> BuiltinFunctions<S> {
                     .map(|dt| dt.timestamp())
                     .unwrap_or_else(|| now.timestamp())
             },
+            "yearly" => NaiveDate::from_ymd_opt(local.year(), 1, 1)
+                .and_then(|date| date.and_hms_opt(0, 0, 0))
+                .and_then(|midnight| Local.from_local_datetime(&midnight).single())
+                .map(|dt| dt.timestamp())
+                .unwrap_or_else(|| now.timestamp()),
             _ => {
                 // Unknown period - use current timestamp (effectively no period tracking)
                 now.timestamp()
@@ -540,6 +547,65 @@ mod tests {
         assert!(
             delta2 >= 0.0,
             "delta should be non-negative for a counter increase"
+        );
+    }
+
+    #[test]
+    fn yearly_period_starts_at_local_new_year() {
+        let previous_year_start = Local.with_ymd_and_hms(2024, 1, 1, 0, 0, 0).unwrap();
+        let last_second = Local.with_ymd_and_hms(2024, 12, 31, 23, 59, 59).unwrap();
+        let new_year_start = Local.with_ymd_and_hms(2025, 1, 1, 0, 0, 0).unwrap();
+
+        assert_eq!(
+            BuiltinFunctions::<MemoryStateStore>::get_period_start(last_second.to_utc(), "yearly"),
+            previous_year_start.timestamp()
+        );
+        assert_eq!(
+            BuiltinFunctions::<MemoryStateStore>::get_period_start(
+                new_year_start.to_utc(),
+                "yearly"
+            ),
+            new_year_start.timestamp()
+        );
+    }
+
+    #[tokio::test]
+    async fn yearly_period_delta_replaces_the_previous_year_baseline() {
+        let store = Arc::new(MemoryStateStore::new());
+        let funcs = BuiltinFunctions::new(Arc::clone(&store), "test");
+        assert!(
+            funcs
+                .period_delta("meter", 100.0, "yearly")
+                .await
+                .unwrap()
+                .is_nan()
+        );
+        assert_eq!(
+            funcs.period_delta("meter", 110.0, "yearly").await.unwrap(),
+            10.0
+        );
+
+        let last_year = Local::now().year() - 1;
+        let prior_baseline = PeriodDeltaState {
+            snapshot: 20.0,
+            period_start_ts: Local
+                .with_ymd_and_hms(last_year, 1, 1, 0, 0, 0)
+                .unwrap()
+                .timestamp(),
+        };
+        let key = state_key("test", "period_delta", "meter_yearly");
+        store
+            .set(&key, &serde_json::to_vec(&prior_baseline).unwrap())
+            .await
+            .unwrap();
+
+        assert_eq!(
+            funcs.period_delta("meter", 115.0, "yearly").await.unwrap(),
+            0.0
+        );
+        assert_eq!(
+            funcs.period_delta("meter", 120.0, "yearly").await.unwrap(),
+            5.0
         );
     }
 }

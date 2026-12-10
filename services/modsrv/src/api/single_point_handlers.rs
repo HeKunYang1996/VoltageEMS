@@ -14,7 +14,7 @@ use serde_json::json;
 use std::sync::Arc;
 
 use crate::app_state::AppState;
-use crate::dto::{SinglePointRoutingRequest, ToggleRoutingRequest};
+use crate::dto::{PointEnumValuesRequest, SinglePointRoutingRequest, ToggleRoutingRequest};
 use crate::error::ModSrvError;
 
 // ============================================================================
@@ -57,6 +57,32 @@ pub async fn get_measurement_point(
             e
         ))),
     }
+}
+
+/// Replace this instance's device values for catalog enum keys.
+#[utoipa::path(
+    put,
+    path = "/api/instances/{id}/measurements/{point_id}/enum-data",
+    params(("id" = u32, Path), ("point_id" = u32, Path)),
+    request_body = PointEnumValuesRequest,
+    responses(
+        (status = 200, description = "Saved measurement enum options", body = serde_json::Value,
+            example = json!({"success": true, "data": {"enumData": [{"key": "1", "value": "22", "label": "Open"}]}})),
+        (status = 400, description = "Invalid measurement or enum value"),
+        (status = 404, description = "Instance not found")
+    ),
+    tag = "modsrv"
+)]
+pub async fn replace_measurement_enum_values(
+    State(state): State<Arc<AppState>>,
+    Path((id, point_id)): Path<(u32, u32)>,
+    Json(request): Json<PointEnumValuesRequest>,
+) -> Result<Json<SuccessResponse<serde_json::Value>>, ModSrvError> {
+    let options = state
+        .instance_manager
+        .replace_measurement_enum_values(id, point_id, request)
+        .await?;
+    Ok(Json(SuccessResponse::new(json!({ "enumData": options }))))
 }
 
 /// Create or update the C2M routing for a single measurement point (UPSERT semantics).
@@ -202,8 +228,7 @@ pub async fn toggle_measurement_routing(
     let rows_affected = state
         .instance_manager
         .toggle_measurement_routing(id, point_id, request.enabled)
-        .await
-        .map_err(|e| ModSrvError::InternalError(format!("Failed to toggle routing: {}", e)))?;
+        .await?;
 
     if rows_affected == 0 {
         return Err(ModSrvError::InternalError(format!(
@@ -273,6 +298,32 @@ pub async fn get_action_point(
             e
         ))),
     }
+}
+
+/// Replace this instance's device values for an action point’s catalog enum keys.
+#[utoipa::path(
+    put,
+    path = "/api/instances/{id}/actions/{point_id}/enum-data",
+    params(("id" = u32, Path), ("point_id" = u32, Path)),
+    request_body = PointEnumValuesRequest,
+    responses(
+        (status = 200, description = "Saved action enum options", body = serde_json::Value,
+            example = json!({"success": true, "data": {"enumData": [{"key": "1", "value": "22", "label": "Start"}]}})),
+        (status = 422, description = "Invalid action or enum value"),
+        (status = 404, description = "Instance not found")
+    ),
+    tag = "modsrv"
+)]
+pub async fn replace_action_enum_values(
+    State(state): State<Arc<AppState>>,
+    Path((id, point_id)): Path<(u32, u32)>,
+    Json(request): Json<PointEnumValuesRequest>,
+) -> Result<Json<SuccessResponse<serde_json::Value>>, ModSrvError> {
+    let options = state
+        .instance_manager
+        .replace_action_enum_values(id, point_id, request)
+        .await?;
+    Ok(Json(SuccessResponse::new(json!({ "enumData": options }))))
 }
 
 /// Create or update the M2C routing for a single action point (UPSERT semantics).

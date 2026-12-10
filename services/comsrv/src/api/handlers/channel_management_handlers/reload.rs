@@ -31,6 +31,11 @@ pub async fn reload_configuration_handler<R: Rtdb>(
     use crate::core::config::ChannelConfig;
 
     tracing::debug!("Reloading config");
+    state
+        .channel_manager
+        .refresh_shm_layout()
+        .await
+        .map_err(|e| AppError::internal_error(format!("Failed to refresh shared memory: {e}")))?;
 
     // 1. Load all channels from SQLite
     let db_channels: Vec<(i64, String, String, bool)> =

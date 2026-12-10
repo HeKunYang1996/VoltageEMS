@@ -229,6 +229,26 @@ pub const INSTANCE_PROPERTIES_TABLE: &str = r#"
     )
 "#;
 
+/// Instance overrides for the actual values of measurement enum options.
+pub const INSTANCE_MEASUREMENT_ENUMS_TABLE: &str = r#"
+    CREATE TABLE IF NOT EXISTS instance_measurement_enums (
+        instance_id INTEGER NOT NULL REFERENCES instances(instance_id) ON DELETE CASCADE,
+        measurement_id INTEGER NOT NULL,
+        values_json TEXT NOT NULL,
+        PRIMARY KEY (instance_id, measurement_id)
+    )
+"#;
+
+/// Instance overrides for the device values of action enum options.
+pub const INSTANCE_ACTION_ENUMS_TABLE: &str = r#"
+    CREATE TABLE IF NOT EXISTS instance_action_enums (
+        instance_id INTEGER NOT NULL REFERENCES instances(instance_id) ON DELETE CASCADE,
+        action_id INTEGER NOT NULL,
+        values_json TEXT NOT NULL,
+        PRIMARY KEY (instance_id, action_id)
+    )
+"#;
+
 // ============================================================================
 // Rules Table DDL
 // ============================================================================
@@ -324,6 +344,13 @@ pub async fn init_modsrv_schema(pool: &SqlitePool) -> Result<()> {
 
     // Instance table (no longer references products table)
     sqlx::query(INSTANCES_TABLE).execute(pool).await?;
+
+    sqlx::query(INSTANCE_MEASUREMENT_ENUMS_TABLE)
+        .execute(pool)
+        .await?;
+    sqlx::query(INSTANCE_ACTION_ENUMS_TABLE)
+        .execute(pool)
+        .await?;
 
     // Routing tables
     sqlx::query(MEASUREMENT_ROUTING_TABLE).execute(pool).await?;

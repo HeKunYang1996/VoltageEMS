@@ -69,7 +69,6 @@ jobs:
       - name: Setup Environment
         uses: ./.gitea/actions/setup-rust-env
         with:
-          rust-components: rustfmt, clippy
           install-protoc: 'true'
 
       # Rust quality checks

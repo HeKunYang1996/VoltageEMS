@@ -1,0 +1,58 @@
+name: Setup project Rust toolchain
+description: Install the toolchain declared in rust-toolchain.toml
+
+inputs:
+  target:
+    description: Additional Rust target required by the job
+    required: false
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    - name: Install Rust toolchain
+      shell: bash
+      env:
+        CI_RUST_TARGET: ${{ inputs.target }}
+        RUSTUP_PERMIT_COPY_RENAME: '1'
+      run: |
+        test -f rust-toolchain.toml
+
+        if ! command -v rustup >/dev/null 2>&1; then
+          bootstrap_args=(-y --default-toolchain none --no-modify-path)
+          if [[ "${RUNNER_OS:-}" == Windows && -n "$CI_RUST_TARGET" ]]; then
+            bootstrap_args+=(--default-host "$CI_RUST_TARGET")
+          fi
+          curl --proto '=https' --tlsv1.2 --retry 3 --retry-connrefused --location \
+            --silent --show-error --fail https://sh.rustup.rs \
+            | sh -s -- "${bootstrap_args[@]}"
+
+          cargo_bin="${CARGO_HOME:-$HOME/.cargo}/bin"
+          if [[ "${RUNNER_OS:-}" == Windows ]]; then
+            export PATH="$(cygpath -u "$cargo_bin"):$PATH"
+            cargo_bin=$(cygpath -w "$cargo_bin")
+          else
+            export PATH="$cargo_bin:$PATH"
+          fi
+          printf '%s\n' "$cargo_bin" >> "${GITEA_PATH:-$GITHUB_PATH}"
+        fi
+
+        # Older Rustup updates all tracking channels when install has no toolchain argument.
+        # Its show command installs the active toolchain from the project file instead.
+        if [[ $(rustup toolchain install --help) == *'by default the active toolchain'* ]]; then
+          rustup toolchain install --no-self-update
+        fi
+        active_toolchain=$(RUSTUP_AUTO_INSTALL=1 rustup show active-toolchain)
+        rustup default "${active_toolchain%%[[:space:]]*}"
+        if [[ -n "$CI_RUST_TARGET" ]]; then
+          rustup target add "$CI_RUST_TARGET"
+        fi
+        rustc --version --verbose
+
+        runner_env="${GITEA_ENV:-$GITHUB_ENV}"
+        if [[ -z "${CARGO_INCREMENTAL+x}" ]]; then
+          printf 'CARGO_INCREMENTAL=0\n' >> "$runner_env"
+        fi
+        if [[ -z "${CARGO_TERM_COLOR+x}" ]]; then
+          printf 'CARGO_TERM_COLOR=always\n' >> "$runner_env"
+        fi

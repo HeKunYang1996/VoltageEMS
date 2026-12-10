@@ -67,7 +67,7 @@ fn default_page_size() -> u32 {
                     {
                         "instance_id": 1,
                         "instance_name": "pv_inverter_01",
-                        "product_name": "pv_inverter",
+                        "product_name": "Three_Phase_AC_Inverter",
                         "properties": {
                             "rated_power": 5000.0,
                             "manufacturer": "Huawei"
@@ -296,7 +296,7 @@ pub async fn search_instances(
             example = json!({
                 "list": [
                     {"id": 1, "name": "battery_01", "product_name": "Battery"},
-                    {"id": 2, "name": "pcs_01", "product_name": "PCS"}
+                    {"id": 2, "name": "pcs_01", "product_name": "Three_Phase_PCS"}
                 ]
             })
         )
@@ -342,7 +342,7 @@ pub async fn list_instances_slim(
                 "instance": {
                     "instance_id": 1,
                     "instance_name": "pv_inverter_01",
-                    "product_name": "pv_inverter",
+                    "product_name": "Three_Phase_AC_Inverter",
                     "properties": {
                         "rated_power": 5000.0,
                         "manufacturer": "Huawei",
@@ -677,7 +677,7 @@ pub async fn get_instance_children(
                 "tree": [
                     {"instance_id": 1, "instance_name": "station_01", "product_name": "Station"},
                     {"instance_id": 2, "instance_name": "ess_01", "product_name": "ESS", "parent_id": 1},
-                    {"instance_id": 3, "instance_name": "pcs_01", "product_name": "PCS", "parent_id": 2}
+                    {"instance_id": 3, "instance_name": "pcs_01", "product_name": "Three_Phase_PCS", "parent_id": 2}
                 ]
             })
         )

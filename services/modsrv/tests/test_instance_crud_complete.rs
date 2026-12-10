@@ -7,7 +7,7 @@
 //! - Batch: create/delete multiple instances
 //!
 //! Note: Products are now compile-time built-in constants from voltage-model crate.
-//! Use creatable built-in product names like "Battery", "PCS", and "Station".
+//! Use creatable built-in product names like "Battery", "Three_Phase_PCS", and "Station".
 
 #![allow(clippy::disallowed_methods)] // Test code - unwrap is acceptable
 
@@ -18,6 +18,7 @@ use modsrv::instance_manager::InstanceManager;
 use modsrv::product_loader::{CreateInstanceRequest, ProductLoader};
 use std::collections::HashMap;
 use std::sync::Arc;
+use voltage_model::product_lib::get_builtin_products;
 use voltage_routing::RoutingCache;
 use voltage_rtdb::MemoryRtdb;
 
@@ -301,7 +302,7 @@ async fn test_list_instances_by_product() {
     // Setup: create instances for different built-in products
     create_test_instance(&manager, 1, "inst_battery_1", "Battery", Some(ess_id)).await;
     create_test_instance(&manager, 2, "inst_battery_2", "Battery", Some(ess_id)).await;
-    create_test_instance(&manager, 3, "inst_pcs_1", "PCS", Some(ess_id)).await;
+    create_test_instance(&manager, 3, "inst_pcs_1", "Three_Phase_PCS", Some(ess_id)).await;
 
     // List only Battery instances
     let (_, instances) = manager
@@ -313,7 +314,7 @@ async fn test_list_instances_by_product() {
 
     // List only PCS instances
     let (_, instances) = manager
-        .list_instances_paginated(Some("PCS"), 1, 10_000)
+        .list_instances_paginated(Some("Three_Phase_PCS"), 1, 10_000)
         .await
         .expect("Failed to list instances");
     assert_eq!(instances.len(), 1);
@@ -414,7 +415,14 @@ async fn test_list_instances_paginated_with_filter() {
         .await;
     }
     for i in 9..=12 {
-        create_test_instance(&manager, i, &format!("pcs_inst_{}", i), "PCS", Some(ess_id)).await;
+        create_test_instance(
+            &manager,
+            i,
+            &format!("pcs_inst_{}", i),
+            "Three_Phase_PCS",
+            Some(ess_id),
+        )
+        .await;
     }
 
     // Paginate Battery only (8 total)
@@ -493,7 +501,7 @@ async fn test_search_instances_with_product_filter() {
     // Setup: create instances for different built-in products
     create_test_instance(&manager, 1, "battery_unit_01", "Battery", Some(ess_id)).await;
     create_test_instance(&manager, 2, "battery_unit_02", "Battery", Some(ess_id)).await;
-    create_test_instance(&manager, 3, "pcs_unit_01", "PCS", Some(ess_id)).await;
+    create_test_instance(&manager, 3, "pcs_unit_01", "Three_Phase_PCS", Some(ess_id)).await;
 
     // Search "unit" in Battery only
     let (total, results) = manager
@@ -505,11 +513,11 @@ async fn test_search_instances_with_product_filter() {
 
     // Search "unit" in PCS only
     let (total, results) = manager
-        .search_instances("unit", Some("PCS"), 1, 10)
+        .search_instances("unit", Some("Three_Phase_PCS"), 1, 10)
         .await
         .expect("Failed to search");
     assert_eq!(total, 1);
-    assert_eq!(results[0].core.product_name, "PCS");
+    assert_eq!(results[0].core.product_name, "Three_Phase_PCS");
 
     env.cleanup().await.expect("Cleanup failed");
 }
@@ -598,18 +606,29 @@ async fn test_instance_properties_preserved() {
     let manager = create_test_instance_manager(&env).await;
     let ess_id = setup_hierarchy(&manager).await;
 
-    // Create instance with properties declared by the Battery product template (P array).
-    // Battery.json defines number-typed properties only; use three distinct ones to verify
-    // that all written values survive the create → get round-trip.
-    let mut properties = HashMap::new();
-    properties.insert("Max Capacity".to_string(), serde_json::json!(500));
-    properties.insert("Min SOC".to_string(), serde_json::json!(10));
-    properties.insert("Max SOC".to_string(), serde_json::json!(95));
+    let product = get_builtin_products()
+        .iter()
+        .find(|product| {
+            product.product_type != "Station"
+                && product
+                    .properties
+                    .iter()
+                    .any(|point| point.value_type == "number")
+        })
+        .expect("catalog must contain a device product with a numeric property for the test");
+    let properties: HashMap<_, _> = product
+        .properties
+        .iter()
+        .filter(|point| point.value_type == "number")
+        .take(3)
+        .enumerate()
+        .map(|(index, point)| (point.name.clone(), serde_json::json!(index + 1)))
+        .collect();
 
     let req = CreateInstanceRequest {
         instance_id: Some(1),
         instance_name: "props_test".to_string(),
-        product_name: "Battery".to_string(),
+        product_name: product.name.clone(),
         parent_id: Some(ess_id),
         properties: properties.clone(),
     };
@@ -620,18 +639,7 @@ async fn test_instance_properties_preserved() {
 
     // Retrieve and verify properties are preserved through the round-trip
     let instance = manager.get_instance(1).await.expect("Instance not found");
-    assert_eq!(
-        instance.core.properties.get("Max Capacity"),
-        Some(&serde_json::json!(500))
-    );
-    assert_eq!(
-        instance.core.properties.get("Min SOC"),
-        Some(&serde_json::json!(10))
-    );
-    assert_eq!(
-        instance.core.properties.get("Max SOC"),
-        Some(&serde_json::json!(95))
-    );
+    assert_eq!(instance.core.properties, properties);
 
     env.cleanup().await.expect("Cleanup failed");
 }

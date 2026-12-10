@@ -23,6 +23,7 @@ pub mod api {
     pub mod instance_query_handlers;
     pub mod product_handlers;
     pub mod property_handlers;
+    mod routing_batch;
     pub mod routing_management_handlers;
     pub mod routing_query_handlers;
     pub mod single_point_handlers;
@@ -42,6 +43,7 @@ pub mod runtime {
     pub mod dynamic_slot_runtime;
 }
 
+mod action_enums;
 pub mod app_state;
 pub mod bootstrap;
 pub mod cleanup_provider;
@@ -53,11 +55,14 @@ pub mod instance_manager;
 mod instance_data;
 mod instance_redis_sync;
 mod instance_routing;
+mod measurement_enums;
 pub mod product_loader;
 pub mod redis_state;
 pub mod reload;
 pub mod routes;
 pub mod routing_loader;
+#[cfg(test)]
+mod test_products;
 
 // Rule Engine - local routes module
 pub mod rule_routes;

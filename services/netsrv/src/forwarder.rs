@@ -18,7 +18,7 @@ use sqlx::SqlitePool;
 use tokio::time::{self, Duration};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, warn};
-use voltage_rtdb::Rtdb;
+use voltage_rtdb::{MeasurementEnumView, Rtdb, measurement_enum_view};
 
 use crate::models::{PropertyEntry, PropertyPayload};
 use crate::state::AppState;
@@ -90,7 +90,15 @@ pub async fn upload_once(state: Arc<AppState>) {
 
     let exclude_res: Vec<Regex> = excludes.iter().filter_map(|p| Regex::new(p).ok()).collect();
 
-    let entries = collect_redis_data(state.rtdb.as_ref(), &patterns, &exclude_res).await;
+    let mut enum_view = measurement_enum_view(state.rtdb.as_ref()).await;
+    let entries = collect_redis_data(
+        state.rtdb.as_ref(),
+        &state.sqlite,
+        &patterns,
+        &exclude_res,
+        &mut enum_view,
+    )
+    .await;
     if entries.is_empty() {
         debug!("No instance data to upload");
     } else {
@@ -197,8 +205,10 @@ async fn resolve_calculated_value<R: Rtdb>(rtdb: &R, formula: &str) -> serde_jso
 
 async fn collect_redis_data<R: Rtdb>(
     rtdb: &R,
+    db: &SqlitePool,
     patterns: &[String],
     excludes: &[Regex],
+    enum_view: &mut MeasurementEnumView,
 ) -> Vec<PropertyEntry> {
     let mut entries = Vec::new();
 
@@ -222,8 +232,17 @@ async fn collect_redis_data<R: Rtdb>(
                 continue;
             };
 
+            let enum_points = if *source == "inst"
+                && *data_type == "M"
+                && let Ok(instance_id) = device.parse::<u32>()
+            {
+                enum_view.points_for(db, instance_id).await
+            } else {
+                None
+            };
+
             let fields = match rtdb.hash_get_all(&key).await {
-                Ok(f) if !f.is_empty() => f,
+                Ok(f) if !f.is_empty() || enum_points.is_some_and(|points| !points.is_empty()) => f,
                 Ok(_) => continue,
                 Err(e) => {
                     warn!("HGETALL '{}' failed: {}", key, e);
@@ -231,22 +250,23 @@ async fn collect_redis_data<R: Rtdb>(
                 },
             };
 
-            let value: HashMap<String, serde_json::Value> = fields
+            let mut value: HashMap<String, serde_json::Value> = fields
                 .into_iter()
                 .filter(|(k, _)| !k.starts_with('_'))
                 .map(|(k, v)| {
-                    let parsed = std::str::from_utf8(&v)
-                        .ok()
-                        .map(|s| {
-                            s.parse::<f64>()
-                                .map(|n| serde_json::json!(n))
-                                .unwrap_or_else(|_| serde_json::Value::String(s.to_string()))
-                        })
-                        .unwrap_or(serde_json::Value::Null);
+                    let parsed = enum_points
+                        .and_then(|points| points.get(&k))
+                        .map(|sample| serde_json::json!(sample.key))
+                        .unwrap_or_else(|| crate::mqtt::parse_redis_value(&v));
                     (k, parsed)
                 })
                 .collect();
 
+            if let Some(points) = enum_points {
+                for id in points.keys() {
+                    value.entry(id.clone()).or_insert(serde_json::Value::Null);
+                }
+            }
             if value.is_empty() {
                 continue;
             }
@@ -284,7 +304,95 @@ mod tests {
     use voltage_rtdb::Rtdb;
     use voltage_rtdb::helpers::create_test_rtdb;
 
-    use super::collect_homepage_data;
+    use super::{collect_homepage_data, collect_redis_data};
+
+    #[tokio::test]
+    async fn instance_upload_uses_shared_numeric_enum_keys_and_keeps_other_values()
+    -> anyhow::Result<()> {
+        let rtdb = create_test_rtdb();
+        let keyspace = voltage_rtdb::KeySpaceConfig::production_cached();
+        let key = keyspace.instance_measurement_key(200);
+        rtdb.hash_set(&key, "9", Bytes::from("22")).await?;
+        rtdb.hash_set(&key, "10", Bytes::from("99")).await?;
+        rtdb.hash_set(&key, "101", Bytes::from("12.5")).await?;
+        let snapshot = serde_json::from_value(serde_json::json!({
+            "200": {
+                "9": {"key": 1, "timestamp_ms": 1000},
+                "10": {"key": null, "timestamp_ms": 1000}
+            }
+        }))?;
+        let db = SqlitePool::connect("sqlite::memory:").await?;
+        let mut view = voltage_rtdb::MeasurementEnumView::new(snapshot);
+        let entries = collect_redis_data(rtdb.as_ref(), &db, &[key], &[], &mut view).await;
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].value["9"], serde_json::json!(1));
+        assert!(entries[0].value["10"].is_null());
+        assert_eq!(entries[0].value["101"], serde_json::json!(12.5));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn instance_upload_masks_missing_or_expired_enum_results() -> anyhow::Result<()> {
+        let db = SqlitePool::connect("sqlite::memory:").await?;
+        common::test_utils::schema::init_modsrv_schema(&db).await?;
+        let products = tempfile::tempdir()?;
+        std::fs::write(
+            products.path().join("TestEnumMeter.json"),
+            r#"{
+                "name": "TestEnumMeter", "type": "Meter",
+                "M": [
+                    {"id": 3, "name": "Mode", "type": "enum",
+                     "enumData": [{"key": "2", "label": "Run", "value": "22"}]},
+                    {"id": 101, "name": "Power", "type": "number"}
+                ]
+            }"#,
+        )?;
+        sqlx::query(
+            "INSERT INTO service_config (service_name, key, value, type)
+             VALUES ('modsrv', 'products_path', ?, 'string')",
+        )
+        .bind(products.path().to_string_lossy().as_ref())
+        .execute(&db)
+        .await?;
+        sqlx::query(
+            "INSERT INTO instances(instance_id, instance_name, product_name)
+             VALUES (200, 'test-meter', 'TestEnumMeter')",
+        )
+        .execute(&db)
+        .await?;
+        let rtdb = create_test_rtdb();
+        let keyspace = voltage_rtdb::KeySpaceConfig::production_cached();
+        let key = keyspace.instance_measurement_key(200);
+        rtdb.hash_set(&key, "3", Bytes::from("22")).await?;
+        rtdb.hash_set(&key, "101", Bytes::from("12.5")).await?;
+
+        for expired in [false, true] {
+            if expired {
+                let snapshot = serde_json::json!({
+                    "published_at_ms": 1,
+                    "instances": { "200": { "3": { "key": 2, "timestamp_ms": 1000 } } }
+                });
+                rtdb.set(
+                    &keyspace.measurement_enum_snapshot_key(),
+                    Bytes::from(snapshot.to_string()),
+                )
+                .await?;
+            }
+            let mut view = voltage_rtdb::measurement_enum_view(rtdb.as_ref()).await;
+            let entries = collect_redis_data(
+                rtdb.as_ref(),
+                &db,
+                std::slice::from_ref(&key),
+                &[],
+                &mut view,
+            )
+            .await;
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].value["3"], serde_json::Value::Null);
+            assert_eq!(entries[0].value["101"], serde_json::json!(12.5));
+        }
+        Ok(())
+    }
 
     #[tokio::test]
     async fn homepage_data_uses_point_ids_and_resolves_redis_formulas() {

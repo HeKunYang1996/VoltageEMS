@@ -52,7 +52,7 @@
 //! | `integrate` | `integrate(var)` or `integrate(var, factor)` | Time integral, auto-calculates Δt |
 //! | `moving_avg` | `moving_avg(var, window)` | Sliding window average |
 //! | `rate_of_change` | `rate_of_change(var)` | Rate of change dv/dt |
-//! | `period_delta` | `period_delta(var, period)` | Delta within period (daily/weekly/monthly/quarterly) |
+//! | `period_delta` | `period_delta(var, period)` | Delta within period (daily/weekly/monthly/quarterly/yearly) |
 //!
 //! ## Stateless (sync)
 //!

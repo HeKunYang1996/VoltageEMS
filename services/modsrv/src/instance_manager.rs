@@ -263,6 +263,8 @@ impl<R: Rtdb + 'static> InstanceManager<R> {
             name: tpl.name,
             unit: tpl.unit,
             description: tpl.description,
+            value_type: tpl.value_type,
+            enum_data: tpl.enum_data,
             value: Some(value),
         })
     }
@@ -314,6 +316,8 @@ impl<R: Rtdb + 'static> InstanceManager<R> {
             name: tpl.name,
             unit: tpl.unit,
             description: tpl.description,
+            value_type: tpl.value_type,
+            enum_data: tpl.enum_data,
             value: None,
         })
     }

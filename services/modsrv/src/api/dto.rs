@@ -69,7 +69,7 @@ pub enum RoutingType {
 /// refers to a measurement point or an action point.
 /// Unlike the full `voltage_model::PointType` which includes T/S/C/A,
 /// modsrv only routes Measurement and Action points.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
 pub enum PointType {
     /// Measurement point routing
     #[serde(rename = "M")]
@@ -77,6 +77,15 @@ pub enum PointType {
     /// Action point routing
     #[serde(rename = "A")]
     Action,
+}
+
+impl PointType {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Measurement => "M",
+            Self::Action => "A",
+        }
+    }
 }
 
 // === Routing Management ===
@@ -104,6 +113,32 @@ pub struct RoutingRequest {
     #[schema(example = 101)]
     #[serde(default, deserialize_with = "deserialize_optional_u32")]
     pub channel_point_id: Option<u32>,
+}
+
+/// Legacy routing array or an atomic update of routings and enum overrides.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(untagged)]
+pub enum InstanceRoutingUpdate {
+    Legacy(Vec<RoutingRequest>),
+    Batch(RoutingWithEnums),
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RoutingWithEnums {
+    #[serde(default)]
+    pub routing: Vec<RoutingRequest>,
+    #[serde(default, rename = "enumData")]
+    pub enum_data: Vec<PointEnumDataUpdate>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct PointEnumDataUpdate {
+    pub point_type: PointType,
+    pub point_id: u32,
+    /// Complete replacement of this point's instance overrides.
+    #[serde(rename = "enumData")]
+    pub enum_data: Vec<PointEnumValue>,
 }
 
 /// Request to create or update routing for a single point
@@ -187,8 +222,29 @@ pub struct ActionRequest {
     #[serde(alias = "id", alias = "action_id")]
     #[schema(example = "1")]
     pub point_id: String,
+    /// Direct device value. Provide exactly one of value and enum_key.
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(example = 4500.0)]
-    pub value: f64,
+    pub value: Option<f64>,
+    /// Product enum key. Resolves to the device value configured on this instance.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enum_key: Option<ActionEnumKey>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, ToSchema)]
+#[serde(untagged)]
+pub enum ActionEnumKey {
+    Number(u64),
+    Text(String),
+}
+
+impl ActionEnumKey {
+    pub(crate) fn as_key(&self) -> std::borrow::Cow<'_, str> {
+        match self {
+            Self::Number(key) => std::borrow::Cow::Owned(key.to_string()),
+            Self::Text(key) => std::borrow::Cow::Borrowed(key),
+        }
+    }
 }
 
 /// Single-point write forwarded by netsrv from the cloud MQTT protocol.
@@ -208,6 +264,7 @@ pub struct CloudPointWriteRequest {
     #[serde(rename = "key")]
     #[schema(example = "101")]
     pub point_id: String,
+    /// Product enum key for an enum A point, or a direct numeric value for other points.
     #[schema(value_type = Object, example = json!(123))]
     pub value: serde_json::Value,
     #[serde(rename = "msgId")]
@@ -333,6 +390,19 @@ pub struct PointRouting {
     pub channel_point_name: Option<String>,
 }
 
+/// Replace the configured device values for an instance point’s enum options.
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct PointEnumValuesRequest {
+    #[serde(rename = "enumData")]
+    pub enum_data: Vec<PointEnumValue>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct PointEnumValue {
+    pub key: String,
+    pub value: String,
+}
+
 /// Runtime measurement point (Product template + Instance routing)
 ///
 /// This is the runtime view of a measurement point, combining:
@@ -355,6 +425,13 @@ pub struct InstanceMeasurementPoint {
     /// Point description
     #[schema(example = "Direct current voltage")]
     pub description: Option<String>,
+
+    #[serde(rename = "type", default, skip_serializing_if = "String::is_empty")]
+    pub value_type: String,
+    #[serde(rename = "enumData", default, skip_serializing_if = "Vec::is_empty")]
+    pub enum_data: Vec<crate::config::EnumOption>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attr: Option<crate::config::PointAttributes>,
 
     /// Routing configuration (None if not configured)
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -384,6 +461,11 @@ pub struct InstanceActionPoint {
     #[schema(example = "Active power setpoint")]
     pub description: Option<String>,
 
+    #[serde(rename = "type", default, skip_serializing_if = "String::is_empty")]
+    pub value_type: String,
+    #[serde(rename = "enumData", default, skip_serializing_if = "Vec::is_empty")]
+    pub enum_data: Vec<crate::config::EnumOption>,
+
     /// Routing configuration (None if not configured)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub routing: Option<PointRouting>,
@@ -412,6 +494,11 @@ pub struct InstancePropertyPoint {
     /// Property description
     #[schema(example = "Rated active power")]
     pub description: Option<String>,
+
+    #[serde(rename = "type", default, skip_serializing_if = "String::is_empty")]
+    pub value_type: String,
+    #[serde(rename = "enumData", default, skip_serializing_if = "Vec::is_empty")]
+    pub enum_data: Vec<crate::config::EnumOption>,
 
     /// Current value from instance.properties (None if not configured for this instance)
     #[serde(skip_serializing_if = "Option::is_none")]

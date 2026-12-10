@@ -72,6 +72,10 @@ pub struct TopologyNodeData {
     #[serde(default)]
     pub description: String,
     pub product_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub product_display_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub product_type: Option<String>,
     pub instance_id: i64,
 }
 
@@ -353,6 +357,7 @@ pub struct InstanceChannelInfo {
 /// Returns the saved Vue-Flow canvas JSON. If no topology has been configured yet,
 /// returns 200 with empty `nodes` / `edges` so callers can render a blank canvas
 /// without special-casing a 404.
+/// Missing node product metadata is filled from the product catalog when available.
 #[utoipa::path(
     get,
     path = "/api/station/topology",
@@ -390,9 +395,21 @@ pub async fn get_station_topology(
 
     let resp = match row {
         Some((station_id, station_name, flow_json_str)) => {
-            let flow_json: TopologyFlow = serde_json::from_str(&flow_json_str).map_err(|e| {
-                ModSrvError::SerializationError(format!("Invalid flow_json in DB: {}", e))
-            })?;
+            let mut flow_json: TopologyFlow =
+                serde_json::from_str(&flow_json_str).map_err(|e| {
+                    ModSrvError::SerializationError(format!("Invalid flow_json in DB: {}", e))
+                })?;
+            let product_loader = state.instance_manager.product_loader();
+            for node in &mut flow_json.nodes {
+                let data = &mut node.data;
+                if (data.product_display_name.is_none() || data.product_type.is_none())
+                    && let Ok(product) = product_loader.get_product(&data.product_name)
+                {
+                    data.product_display_name
+                        .get_or_insert(product.display_name);
+                    data.product_type.get_or_insert(product.product_type);
+                }
+            }
             json!({
                 "station_id": station_id,
                 "station_name": station_name,
@@ -504,7 +521,7 @@ pub async fn put_station_topology(
                     },
                     {
                         "nodeId": "vm_node_diesel",
-                        "productName": "Diesel",
+                        "productName": "Three_Phase_Diesel",
                         "instances": [{ "instanceId": 2, "instanceName": "diesel_gen_01", "channelIds": [3] }]
                     }
                 ]
@@ -710,7 +727,7 @@ mod tests {
             "data": {
                 "label": "Meter",
                 "description": "",
-                "productName": "Meter",
+                "productName": "Three_Phase_Meter",
                 "instanceId": 201
             }
         }],
@@ -727,11 +744,81 @@ mod tests {
         assert_eq!(flow.nodes[0].data.instance_id, 201);
         assert_eq!(flow.fixed_bindings.station_instance_id, Some(1));
         let encoded = serde_json::to_value(flow).unwrap();
-        assert_eq!(encoded["nodes"][0]["data"]["productName"], "Meter");
+        assert_eq!(
+            encoded["nodes"][0]["data"]["productName"],
+            "Three_Phase_Meter"
+        );
         assert_eq!(
             encoded["fixedBindings"]["environmentInstanceId"],
             Value::Null
         );
+    }
+
+    #[tokio::test]
+    async fn topology_reads_catalog_defaults_and_preserves_saved_product_metadata()
+    -> anyhow::Result<()> {
+        use crate::infra::shm_dispatch::ShmDispatch;
+        use crate::instance_manager::InstanceManager;
+        use crate::product_loader::ProductLoader;
+        use common::test_utils::schema::init_modsrv_schema;
+        use sqlx::SqlitePool;
+        use voltage_routing::RoutingCache;
+        use voltage_rtdb::helpers::create_test_rtdb;
+
+        let pool = SqlitePool::connect("sqlite::memory:").await?;
+        init_modsrv_schema(&pool).await?;
+        sqlx::query(
+            "INSERT INTO instances (instance_id, instance_name, product_name) VALUES
+             (1, 'station_01', 'Station'), (201, 'meter_01', 'Three_Phase_Meter')",
+        )
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            "INSERT INTO station_topology (station_id, station_name, flow_json)
+             VALUES ('station', 'Station', ?)",
+        )
+        .bind(VALID_FLOW)
+        .execute(&pool)
+        .await?;
+
+        let dispatch = Arc::new(ShmDispatch::new());
+        let manager = Arc::new(InstanceManager::new(
+            pool.clone(),
+            create_test_rtdb(),
+            Arc::new(RoutingCache::new()),
+            Arc::new(ProductLoader::new(pool.clone())),
+            dispatch.clone(),
+        ));
+        let meter_product = manager.product_loader().get_product("Three_Phase_Meter")?;
+        let state = Arc::new(AppState::new(Arc::default(), manager, dispatch));
+
+        let Json(legacy) = get_station_topology(State(state.clone())).await?;
+        let node = &legacy.data["flow_json"]["nodes"][0]["data"];
+        assert_eq!(node["label"], "Meter");
+        assert_eq!(node["productDisplayName"], meter_product.display_name);
+        assert_eq!(node["productType"], meter_product.product_type);
+
+        let mut request = legacy.data;
+        let node = &mut request["flow_json"]["nodes"][0]["data"];
+        node["label"] = json!("Main meter");
+        node["productDisplayName"] = json!("Saved meter name");
+        node["productType"] = json!("Saved meter type");
+        let Json(saved) =
+            put_station_topology(State(state), Json(serde_json::from_value(request)?)).await?;
+
+        let stored: String = sqlx::query_scalar(
+            "SELECT flow_json FROM station_topology WHERE station_id = 'station'",
+        )
+        .fetch_one(&pool)
+        .await?;
+        let stored: Value = serde_json::from_str(&stored)?;
+        let node = &stored["nodes"][0]["data"];
+        assert_eq!(node["productName"], "Three_Phase_Meter");
+        assert_eq!(node["label"], "Main meter");
+        assert_eq!(node["productDisplayName"], "Saved meter name");
+        assert_eq!(node["productType"], "Saved meter type");
+        assert_eq!(saved.data["flow_json"], stored);
+        Ok(())
     }
 
     #[test]

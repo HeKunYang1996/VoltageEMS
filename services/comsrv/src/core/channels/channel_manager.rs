@@ -44,6 +44,7 @@ pub struct ChannelManager<R: Rtdb> {
     pub(super) sqlite_pool: Option<sqlx::SqlitePool>,
     /// Runtime-swappable shared memory handle (writer + index, rebuilt on routing reload)
     pub(super) shm_handle: Option<Arc<ShmHandle>>,
+    shm_reload: tokio::sync::Mutex<()>,
     /// Command TX cache for O(1) hot path access
     /// Shared with AppState for direct API access bypassing RwLock
     pub(super) command_tx_cache: Option<Arc<crate::api::command_cache::CommandTxCache>>,
@@ -83,6 +84,7 @@ impl<R: Rtdb + 'static> ChannelManager<R> {
             routing_cache,
             sqlite_pool: None,
             shm_handle: None,
+            shm_reload: tokio::sync::Mutex::new(()),
             command_tx_cache: None,
             dynamic_channel_index: None,
             slot_bitmap: None,
@@ -105,6 +107,7 @@ impl<R: Rtdb + 'static> ChannelManager<R> {
             routing_cache,
             sqlite_pool: Some(sqlite_pool),
             shm_handle,
+            shm_reload: tokio::sync::Mutex::new(()),
             command_tx_cache,
             dynamic_channel_index: None,
             slot_bitmap: None,
@@ -125,8 +128,10 @@ impl<R: Rtdb + 'static> ChannelManager<R> {
 
     /// Configure SHM command listener for event-driven M2C dispatch
     pub fn with_shm_listener(mut self, shutdown_rx: tokio::sync::watch::Receiver<bool>) -> Self {
-        let listener = ShmCommandListener::new(None, shutdown_rx);
-        self.shm_listener = Some(Arc::new(listener));
+        if let Some(handle) = &self.shm_handle {
+            let listener = ShmCommandListener::new(handle.config().m2c_socket_path(), shutdown_rx);
+            self.shm_listener = Some(Arc::new(listener));
+        }
         self
     }
 
@@ -144,6 +149,19 @@ impl<R: Rtdb + 'static> ChannelManager<R> {
     /// Get ShmHandle for routing reload SHM rebuild
     pub fn shm_handle(&self) -> Option<&Arc<ShmHandle>> {
         self.shm_handle.as_ref()
+    }
+
+    /// Synchronize the live SHM layout with committed point definitions.
+    pub(crate) async fn refresh_shm_layout(&self) -> anyhow::Result<()> {
+        let (Some(handle), Some(pool)) = (&self.shm_handle, &self.sqlite_pool) else {
+            return Ok(());
+        };
+        let _guard = self.shm_reload.lock().await;
+        let points = voltage_rtdb_shm::ChannelPointCounts::load_from_db(pool).await?;
+        if !handle.matches_layout(&points) {
+            handle.rebuild(&points)?;
+        }
+        Ok(())
     }
 
     /// Get dynamic ChannelIndex (for external access, e.g., API stats)

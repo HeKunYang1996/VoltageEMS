@@ -764,6 +764,7 @@ mod tests {
                 description: None,
                 value_type: "number".to_string(),
                 options: Vec::new(),
+                enum_data: Vec::new(),
                 attr: None,
             },
             MeasurementPoint {
@@ -773,6 +774,7 @@ mod tests {
                 description: None,
                 value_type: "number".to_string(),
                 options: Vec::new(),
+                enum_data: Vec::new(),
                 attr: None,
             },
         ];
@@ -786,6 +788,7 @@ mod tests {
                 description: None,
                 value_type: "number".to_string(),
                 options: Vec::new(),
+                enum_data: Vec::new(),
             },
             ActionPoint {
                 action_id: 2,
@@ -794,6 +797,7 @@ mod tests {
                 description: None,
                 value_type: "number".to_string(),
                 options: Vec::new(),
+                enum_data: Vec::new(),
             },
             ActionPoint {
                 action_id: 3,
@@ -802,6 +806,7 @@ mod tests {
                 description: None,
                 value_type: "number".to_string(),
                 options: Vec::new(),
+                enum_data: Vec::new(),
             },
         ];
 
@@ -897,6 +902,7 @@ mod tests {
             description: None,
             value_type: "number".to_string(),
             options: Vec::new(),
+            enum_data: Vec::new(),
             attr: None,
         }];
 

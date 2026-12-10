@@ -11,14 +11,18 @@ use axum::{
 };
 use bytes::Bytes;
 use common::SuccessResponse;
+use serde::Deserialize;
 use serde_json::json;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tracing::{error, info, warn};
 
 use crate::app_state::AppState;
-use crate::dto::{ActionRequest, CloudPointWriteRequest, CreateInstanceDto, UpdateInstanceDto};
+use crate::dto::{
+    ActionEnumKey, ActionRequest, CloudPointWriteRequest, CreateInstanceDto, UpdateInstanceDto,
+};
 use crate::error::ModSrvError;
+use crate::instance_manager::InstanceManager;
 use voltage_model::KeySpaceConfig;
 use voltage_rtdb::Rtdb;
 
@@ -35,7 +39,7 @@ use voltage_rtdb::Rtdb;
                 "instance": {
                     "instance_id": 1,
                     "instance_name": "pv_inverter_01",
-                    "product_name": "pv_inverter",
+                    "product_name": "Three_Phase_AC_Inverter",
                     "properties": {
                         "rated_power": 5000.0,
                         "manufacturer": "Huawei",
@@ -85,7 +89,7 @@ pub async fn create_instance(
                 "instance": {
                     "instance_id": 1,
                     "instance_name": "pv_inverter_renamed",
-                    "product_name": "pv_inverter",
+                    "product_name": "Three_Phase_AC_Inverter",
                     "properties": {
                         "rated_power": 5000.0,
                         "manufacturer": "Huawei",
@@ -389,7 +393,7 @@ pub async fn reload_instances_from_db(
 
 /// Execute an action on an instance
 ///
-/// Triggers an action point with the specified value.
+/// Triggers an action with a direct numeric value or an instance enum key.
 #[utoipa::path(
     post,
     path = "/api/instances/{id}/action",
@@ -402,7 +406,10 @@ pub async fn reload_instances_from_db(
             example = json!({
                 "message": "Action executed"
             })
-        )
+        ),
+        (status = 404, description = "Instance not found"),
+        (status = 422, description = "Invalid action value, enum key, or binding"),
+        (status = 503, description = "Target channel is offline or dispatch is unavailable")
     ),
     tag = "modsrv"
 )]
@@ -411,33 +418,49 @@ pub async fn execute_instance_action(
     Path(id): Path<u32>,
     Json(req): Json<ActionRequest>,
 ) -> Result<Json<SuccessResponse<serde_json::Value>>, ModSrvError> {
-    state
-        .instance_manager
-        .execute_action(id, &req.point_id, req.value)
-        .await?;
+    let manager = &state.instance_manager;
+    let value = match (req.value, req.enum_key) {
+        (Some(value), None) => {
+            manager.execute_action(id, &req.point_id, value).await?;
+            value
+        },
+        (None, Some(key)) => {
+            let point_id = req.point_id.parse().map_err(|_| {
+                ModSrvError::InvalidData("point_id must be numeric for enum actions".to_string())
+            })?;
+            manager
+                .execute_enum_action(id, point_id, &key.as_key())
+                .await?
+        },
+        _ => {
+            return Err(ModSrvError::InvalidData(
+                "Provide exactly one of value or enum_key".to_string(),
+            ));
+        },
+    };
     Ok(Json(SuccessResponse::new(json!({
         "message": "Action executed",
         "instance_id": id,
         "point_id": req.point_id,
-        "value": req.value
+        "value": value
     }))))
 }
 
 /// Write one instance point from the cloud protocol.
 ///
 /// The source name is carried as metadata and deliberately not restricted.
-/// M points update the instance measurement mirror; A points use the normal
-/// SHM/UDS action path and therefore reach comsrv and the target device.
+/// M points update the instance measurement mirror. A points use the SHM/UDS
+/// action path. For enum actions, the received value is a catalog key that is
+/// resolved against the device values configured on the instance.
 #[utoipa::path(
     post,
     path = "/api/instances/write",
     request_body = crate::dto::CloudPointWriteRequest,
     responses(
         (status = 200, description = "Point written", body = serde_json::Value),
-        (status = 400, description = "Invalid point write request"),
         (status = 404, description = "Instance not found"),
-        (status = 502, description = "Device dispatch failed"),
-        (status = 503, description = "Target channel is offline")
+        (status = 422, description = "Invalid point write request"),
+        (status = 503, description = "Target channel is offline or dispatch is unavailable")
     ),
     tag = "modsrv"
 )]
@@ -452,11 +475,11 @@ pub async fn write_instance_point(
         .point_id
         .parse::<u32>()
         .map_err(|_| ModSrvError::InvalidData("key must be a numeric point ID".to_string()))?;
-    let value = parse_cloud_numeric_value(&req.value)?;
     let data_type = req.data_type.trim().to_ascii_uppercase();
 
-    match data_type.as_str() {
+    let value = match data_type.as_str() {
         "M" => {
+            let value = parse_cloud_numeric_value(&req.value)?;
             state
                 .instance_manager
                 .load_single_measurement_point(instance_id, point_id)
@@ -487,42 +510,16 @@ pub async fn write_instance_point(
                 )
                 .await
                 .map_err(|e| ModSrvError::RedisError(e.to_string()))?;
+            value
         },
-        "A" => {
-            let action_point = state
-                .instance_manager
-                .load_single_action_point(instance_id, point_id)
-                .await
-                .map_err(|e| ModSrvError::InvalidData(e.to_string()))?;
-            let routing = action_point.routing.ok_or_else(|| {
-                ModSrvError::InvalidRouting(format!(
-                    "Action point {} of instance {} is not routed",
-                    point_id, instance_id
-                ))
-            })?;
-            if !routing.enabled
-                || routing.channel_id.is_none()
-                || routing.channel_point_id.is_none()
-                || routing.channel_type.is_none()
-            {
-                return Err(ModSrvError::InvalidRouting(format!(
-                    "Action point {} of instance {} has no enabled target",
-                    point_id, instance_id
-                )));
-            }
-
-            state
-                .instance_manager
-                .execute_action(instance_id, &req.point_id, value)
-                .await?;
-        },
+        "A" => execute_cloud_action(&state.instance_manager, instance_id, point_id, &req).await?,
         _ => {
             return Err(ModSrvError::InvalidData(format!(
                 "Unsupported data_type '{}'; expected M or A",
                 req.data_type
             )));
         },
-    }
+    };
 
     info!(
         source = %req.source,
@@ -542,6 +539,46 @@ pub async fn write_instance_point(
         "value": value,
         "msgId": req.msg_id
     }))))
+}
+
+pub(crate) async fn execute_cloud_action<R: Rtdb + 'static>(
+    manager: &InstanceManager<R>,
+    instance_id: u32,
+    point_id: u32,
+    req: &CloudPointWriteRequest,
+) -> Result<f64, ModSrvError> {
+    let point = manager
+        .load_single_action_point(instance_id, point_id)
+        .await
+        .map_err(|e| ModSrvError::InvalidData(e.to_string()))?;
+    if point.value_type == "enum" {
+        let key = ActionEnumKey::deserialize(&req.value)
+            .map_err(|_| ModSrvError::InvalidData("value must be an enum key".to_string()))?;
+        return manager
+            .execute_loaded_enum_action(instance_id, &point, key.as_key().trim())
+            .await;
+    }
+
+    let value = parse_cloud_numeric_value(&req.value)?;
+    let routing = point.routing.ok_or_else(|| {
+        ModSrvError::InvalidRouting(format!(
+            "Action point {point_id} of instance {instance_id} is not routed"
+        ))
+    })?;
+    if !routing.enabled
+        || routing.channel_id.is_none()
+        || routing.channel_point_id.is_none()
+        || routing.channel_type.is_none()
+    {
+        return Err(ModSrvError::InvalidRouting(format!(
+            "Action point {point_id} of instance {instance_id} has no enabled target"
+        )));
+    }
+
+    manager
+        .execute_action(instance_id, &req.point_id, value)
+        .await?;
+    Ok(value)
 }
 
 fn validate_cloud_write_fields(req: &CloudPointWriteRequest) -> Result<(), ModSrvError> {
@@ -588,7 +625,28 @@ fn parse_cloud_numeric_value(value: &serde_json::Value) -> Result<f64, ModSrvErr
 
 #[cfg(test)]
 mod cloud_write_tests {
-    use super::parse_cloud_numeric_value;
+    use super::{ActionRequest, parse_cloud_numeric_value};
+
+    #[test]
+    fn parses_action_enum_keys_and_direct_values_as_distinct_fields() -> serde_json::Result<()> {
+        let raw: ActionRequest =
+            serde_json::from_value(serde_json::json!({"id": "1", "value": 1}))?;
+        assert_eq!(raw.value, Some(1.0));
+        assert!(raw.enum_key.is_none());
+
+        let local: ActionRequest =
+            serde_json::from_value(serde_json::json!({"point_id": "1", "enum_key": "1"}))?;
+        assert!(local.value.is_none());
+        assert_eq!(
+            local
+                .enum_key
+                .map(|key| key.as_key().into_owned())
+                .as_deref(),
+            Some("1")
+        );
+
+        Ok(())
+    }
 
     #[test]
     fn accepts_number_and_numeric_string_values() {

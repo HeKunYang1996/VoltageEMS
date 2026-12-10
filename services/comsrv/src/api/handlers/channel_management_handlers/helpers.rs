@@ -279,6 +279,10 @@ pub(super) async fn perform_hot_reload<R: Rtdb + 'static>(
 ) -> Result<String, String> {
     // Direct access without RwLock (lock-free)
     let manager = &state.channel_manager;
+    manager
+        .refresh_shm_layout()
+        .await
+        .map_err(|error| error.to_string())?;
 
     // 1. Remove old channel (allow failure)
     if let Err(e) = manager.remove_channel(id).await {
