@@ -16,7 +16,7 @@ use utoipa_swagger_ui::{Config, SwaggerUi};
 use crate::backend_null::NullBackend;
 use crate::db_config;
 use crate::models::{
-    BatchQueryRequest, BatchQueryResponse, DataStats, HistoryRecord, LatestParams,
+    BatchQueryRequest, BatchQueryResponse, DataStats, HistoryRecord, IntervalQuery, LatestParams,
     MAX_BATCH_POINTS, QueryRangeParams, QueryResult, SeriesResult, ServiceConfig,
     StorageConfigRequest, StorageSettings, StorageTestRequest, interval_bucket_count,
 };
@@ -414,7 +414,9 @@ async fn query_latest(
 /// With interval_seconds, return one point per start-anchored time bucket:
 /// time is the bucket start, value is its last recorded value, and gaps are null.
 /// The interval takes precedence over limit_per_series. The final bucket includes
-/// end_time. Interval metadata and aggregation="last" are returned only in this mode.
+/// end_time in the default last mode. Set aggregation="max" for maxima and
+/// summary statistics over [start_time, end_time). Counter compares readings
+/// within five minutes of both boundaries and exposes a single detected reset.
 ///
 /// Limits:
 /// - Maximum 20 series per request
@@ -441,7 +443,7 @@ async fn batch_query(
     if req.series.is_empty() {
         return Err((
             StatusCode::BAD_REQUEST,
-            Json(json!({"success": false, "message": "series 列表不能为空"})),
+            Json(json!({"success": false, "message": "The series list must not be empty"})),
         )
             .into_response());
     }
@@ -450,7 +452,7 @@ async fn batch_query(
             StatusCode::BAD_REQUEST,
             Json(json!({
                 "success": false,
-                "message": format!("series 数量不能超过 {} 条，当前 {} 条", MAX_SERIES, req.series.len())
+                "message": format!("At most {} series are allowed ({} provided)", MAX_SERIES, req.series.len())
             })),
         ).into_response());
     }
@@ -458,25 +460,34 @@ async fn batch_query(
     let start_time = crate::models::parse_time(&req.start_time).map_err(|e| {
         (
             StatusCode::BAD_REQUEST,
-            Json(json!({"success": false, "message": format!("start_time 格式错误: {}", e)})),
+            Json(
+                json!({"success": false, "message": format!("Invalid start_time format ({})", e)}),
+            ),
         )
             .into_response()
     })?;
     let end_time = crate::models::parse_time(&req.end_time).map_err(|e| {
         (
             StatusCode::BAD_REQUEST,
-            Json(json!({"success": false, "message": format!("end_time 格式错误: {}", e)})),
+            Json(json!({"success": false, "message": format!("Invalid end_time format ({})", e)})),
         )
             .into_response()
     })?;
     if end_time <= start_time {
         return Err((
             StatusCode::BAD_REQUEST,
-            Json(json!({"success": false, "message": "end_time 必须晚于 start_time"})),
+            Json(json!({"success": false, "message": "end_time must be after start_time"})),
         )
             .into_response());
     }
 
+    if req.aggregation.is_some() && req.interval_seconds.is_none() {
+        return Err(AppError::bad_request("aggregation requires interval_seconds").into_response());
+    }
+    let interval_query = req.interval_seconds.map(|seconds| IntervalQuery {
+        seconds,
+        aggregation: req.aggregation.unwrap_or_default(),
+    });
     if let Some(interval) = req.interval_seconds {
         interval_bucket_count(start_time, end_time, interval)
             .map_err(|error| AppError::bad_request(error.to_string()).into_response())?;
@@ -495,7 +506,7 @@ async fn batch_query(
 
     let backend = state.storage.read().await.clone();
     match backend
-        .query_batch(&pairs, start_time, end_time, limit, req.interval_seconds)
+        .query_batch(&pairs, start_time, end_time, limit, interval_query)
         .await
     {
         Ok(series) => {
@@ -504,7 +515,7 @@ async fn batch_query(
                 end_time: req.end_time,
                 series,
                 interval_seconds: req.interval_seconds,
-                aggregation: req.interval_seconds.map(|_| "last"),
+                aggregation: interval_query.map(|interval| interval.aggregation),
             };
             Ok(Json(json!({
                 "success": true,

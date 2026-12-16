@@ -42,6 +42,54 @@ async fn count(pool: &SqlitePool, table: &str) -> i64 {
 }
 
 #[tokio::test]
+async fn event_list_and_export_share_exact_device_filters() {
+    let pool = pool().await;
+    sqlx::query(
+        "INSERT INTO alert_event
+            (id, rule_id, rule_snapshot, service_type, channel_id, data_type, point_id,
+             rule_name, warning_level, operator, threshold_value, event_type, triggered_at)
+         VALUES
+            (1, 1, '{}', 'inst',    12, 'M', 1, 'Power', 2, '>', 30, 'recovery', 100),
+            (2, 1, '{}', 'inst',    12, 'M', 1, 'Power', 2, '>', 30, 'recovery', 100),
+            (3, 2, '{}', 'inst',   120, 'M', 1, 'Power', 2, '>', 30, 'recovery', 100),
+            (4, 3, '{}', 'comsrv',  12, 'T', 1, 'Power', 2, '>', 30, 'recovery', 100),
+            (5, 1, '{}', 'inst',    12, 'M', 1, 'Power', 1, '>', 30, 'recovery', 100),
+            (6, 1, '{}', 'inst',    12, 'M', 1, 'Power', 2, '>', 30, 'recovery',  99),
+            (7, 1, '{}', 'inst',    12, 'M', 1, 'Power', 2, '>', 30, 'recovery', 101)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let mut params = EventQueryParams {
+        service_type: Some("inst".into()),
+        channel_id: Some(12),
+        warning_level: Some(2),
+        start_time: Some(100),
+        end_time: Some(100),
+        page: Some(1),
+        page_size: Some(1),
+        ..Default::default()
+    };
+    let first = list_events(&pool, &params).await.unwrap();
+    assert_eq!(first.total, 2);
+    assert_eq!(first.list.iter().map(|row| row.id).collect::<Vec<_>>(), [2]);
+
+    params.page = Some(2);
+    let second = list_events(&pool, &params).await.unwrap();
+    assert_eq!(second.total, 2);
+    assert_eq!(
+        second.list.iter().map(|row| row.id).collect::<Vec<_>>(),
+        [1]
+    );
+    let exported = get_all_events_for_export(&pool, &params).await.unwrap();
+    assert_eq!(
+        exported.iter().map(|row| row.id).collect::<Vec<_>>(),
+        [2, 1]
+    );
+}
+
+#[tokio::test]
 async fn delete_rule_preserves_history_and_original_rule_id() {
     let pool = pool().await;
     let rule = rule(&pool).await;
@@ -192,4 +240,47 @@ async fn migration_preserves_sequence_even_when_history_is_empty() {
             .await
             .unwrap();
     assert!(id > 90);
+}
+
+#[tokio::test]
+async fn alert_overview_counts_episodes_and_ranks_only_devices() {
+    let pool = pool().await;
+    let rule = rule(&pool).await;
+    sqlx::query(
+        "INSERT INTO alert (rule_id, service_type, channel_id, data_type, point_id,
+                            warning_level, status, triggered_at)
+         VALUES (?1, 'inst', 12, 'M', 1, 2, 'active', 100),
+                (?1, 'inst', 13, 'M', 1, 2, 'active', 101)",
+    )
+    .bind(rule.id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO alert_event (rule_id, service_type, channel_id, data_type, point_id,
+                                  device_name, warning_level, event_type, triggered_at, recovered_at)
+         VALUES (?1, 'inst',   12, 'M', 1, 'Previous name', 2, 'trigger',  100, NULL),
+                (?1, 'inst',   12, 'M', 1, 'Battery',       1, 'recovery', 100, 300),
+                (?1, 'inst',   12, 'M', 1, NULL,            2, 'recovery', 150, 155),
+                (?1, 'comsrv', 12, 'T', 1, NULL,            3, 'recovery', 100, 160),
+                (?1, 'inst',   99, 'M', 1, NULL,            1, 'trigger',   99, NULL),
+                (?1, 'inst',   99, 'M', 1, NULL,            1, 'trigger',  200, NULL)",
+    )
+    .bind(rule.id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let overview = alert_overview(&pool, 100, 200).await.unwrap();
+    assert_eq!(overview.levels, [1, 2, 1]);
+    assert_eq!(overview.unassigned, 1);
+    let ranking: Vec<_> = overview
+        .devices
+        .iter()
+        .map(|row| (row.instance_id, row.name.as_str(), row.total, row.critical))
+        .collect();
+    assert_eq!(
+        ranking,
+        [(12, "Battery", 2, 1), (13, "Unnamed device", 1, 0)]
+    );
 }

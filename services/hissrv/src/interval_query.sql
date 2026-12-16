@@ -15,7 +15,8 @@ WITH requested AS (
     ORDER BY h.redis_key, h.point_id, bucket, h.time DESC
 )
 SELECT $1::timestamptz + (b.bucket * $5::bigint) * INTERVAL '1 second' AS time,
-       r.redis_key, r.point_id, s.value
+       r.redis_key, r.point_id, s.value, NULL::timestamptz AS observed_at,
+       false AS truncated, NULL::jsonb AS summary
 FROM requested r
 CROSS JOIN generate_series(0::bigint, $6::bigint - 1) AS b(bucket)
 LEFT JOIN last_samples s

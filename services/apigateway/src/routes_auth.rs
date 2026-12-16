@@ -2,13 +2,16 @@ use std::sync::Arc;
 
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, Query, State, rejection::QueryRejection},
     http::{HeaderMap, StatusCode},
     response::IntoResponse,
 };
 use chrono::Utc;
+use common::AppError;
+use serde::Deserialize;
 use serde_json::{Value, json};
 use tracing::error;
+use utoipa::IntoParams;
 
 use crate::{
     auth::{
@@ -561,46 +564,54 @@ pub async fn get_roles(State(state): State<Arc<AppState>>) -> impl IntoResponse 
 
 // ── GET /api/v1/auth/users ────────────────────────────────────────────────────
 
-/// List all users (admin only).
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub(crate) struct UserListQuery {
+    /// 1-based page number, defaults to 1 when requesting pagination.
+    page: Option<i64>,
+    /// Page size from 1 to 100, defaults to 20 when requesting pagination.
+    page_size: Option<i64>,
+}
+
+/// List users (admin only).
 ///
 /// Returns each user's basic info, role, last login timestamp, and activation
-/// status. **Password hashes are stripped** from the response. Used for the
-/// admin user-management UI. Requires Admin role.
+/// status. Supply page or page_size for pagination. When both are omitted,
+/// returns all users as before. The total is the number of users across all pages.
 #[utoipa::path(get, path = "/api/v1/auth/users", tag = "Auth",
     security(("bearer_auth" = [])),
-    responses((status = 200, description = "User list (admin view)"), (status = 403, description = "Admin required")))]
-pub async fn get_all_users(
+    params(UserListQuery),
+    responses((status = 200, description = "User list (admin view)"),
+        (status = 400, description = "Invalid pagination parameters"),
+        (status = 403, description = "Admin required")))]
+pub(crate) async fn get_all_users(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
+    query: Result<Query<UserListQuery>, QueryRejection>,
 ) -> impl IntoResponse {
     if let Err(e) = require_admin(&state, &headers).await {
         return e.into_response();
     }
-    match db::get_all_users_with_roles(&state.db).await {
-        Ok(users) => {
-            // Strip password hashes
-            let list: Vec<Value> = users
-                .iter()
-                .map(|u| {
-                    json!({
-                        "id": u.id,
-                        "username": u.username,
-                        "is_active": u.is_active,
-                        "last_login": u.last_login,
-                        "created_at": u.created_at,
-                        "updated_at": u.updated_at,
-                        "role": u.role,
-                    })
-                })
-                .collect();
-
-            Json(json!({
-                "success": true,
-                "message": "User list retrieved",
-                "data": { "total": list.len(), "list": list }
-            }))
-            .into_response()
+    let Query(query) = match query {
+        Ok(query) => query,
+        Err(error) => return AppError::bad_request(error.body_text()).into_response(),
+    };
+    let (limit, offset) = match (query.page, query.page_size) {
+        // SQLite LIMIT -1 retains the unpaged response.
+        (None, None) => (-1, 0),
+        (page, size) => {
+            let limit = size.unwrap_or(20).clamp(1, 100);
+            let offset = (page.unwrap_or(1).max(1) - 1).saturating_mul(limit);
+            (limit, offset)
         },
+    };
+    match db::list_users_with_roles(&state.db, limit, offset).await {
+        Ok((list, total)) => Json(json!({
+            "success": true,
+            "message": "User list retrieved",
+            "data": { "total": total, "list": list }
+        }))
+        .into_response(),
         Err(e) => {
             error!("Get users error: {}", e);
             StatusCode::INTERNAL_SERVER_ERROR.into_response()

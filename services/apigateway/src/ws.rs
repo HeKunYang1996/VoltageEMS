@@ -13,7 +13,9 @@ use sqlx::SqlitePool;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, warn};
-use voltage_rtdb::{MeasurementEnumPoints, Rtdb, measurement_enum_view};
+use voltage_rtdb::{KeySpaceConfig, MeasurementEnumPoints, Rtdb, measurement_enum_view};
+
+use crate::homepage_devices::{HomepageDevices, finite_number, sample_timestamp};
 
 // ── Subscription State ────────────────────────────────────────────────────────
 
@@ -34,8 +36,6 @@ pub struct Subscription {
     pub channels: Vec<i64>,
     pub data_types: Vec<String>,
     pub interval_ms: u64,
-    /// Populated once on homepage subscribe; reused for every push tick.
-    pub homepage_points: Vec<HomepagePoint>,
 }
 
 #[derive(Debug)]
@@ -79,7 +79,6 @@ impl WsHub {
                 channels: Vec::new(),
                 data_types: Vec::new(),
                 interval_ms: 1000,
-                homepage_points: Vec::new(),
             }),
             data_type_ws,
             connected_at: now,
@@ -102,7 +101,6 @@ impl WsHub {
         channels: Vec<i64>,
         data_types: Vec<String>,
         interval_ms: u64,
-        homepage_points: Vec<HomepagePoint>,
     ) {
         if let Some(handle) = self.clients.get(client_id)
             && let Ok(mut sub) = handle.sub.write()
@@ -111,7 +109,15 @@ impl WsHub {
             sub.channels = channels;
             sub.data_types = data_types;
             sub.interval_ms = interval_ms;
-            sub.homepage_points = homepage_points;
+        }
+    }
+
+    fn clear_subscription(&self, client_id: &str, source: &str) {
+        if let Some(handle) = self.clients.get(client_id)
+            && let Ok(mut sub) = handle.sub.write()
+            && sub.source == source
+        {
+            *sub = Subscription::default();
         }
     }
 
@@ -251,7 +257,7 @@ async fn push_subscribed_data(hub: &Arc<WsHub>) {
             let Ok(sub) = handle.sub.read() else {
                 continue;
             };
-            if sub.channels.is_empty() && sub.source != "homepage" {
+            if sub.channels.is_empty() || sub.source == "homepage" {
                 continue;
             }
             (
@@ -265,11 +271,6 @@ async fn push_subscribed_data(hub: &Arc<WsHub>) {
             if let Some(rule_id) = channels.first() {
                 push_rule_data(hub, &client_id, *rule_id).await;
             }
-            continue;
-        }
-
-        if source == "homepage" {
-            push_homepage_data(hub, &client_id).await;
             continue;
         }
 
@@ -424,65 +425,91 @@ async fn load_homepage_points(db: &SqlitePool) -> Vec<HomepagePoint> {
     }
 }
 
-/// Push homepage_batch to a subscribed client.
-/// Uses the point list cached at subscribe time; only reads Redis for current values.
-///
-/// Formula format: `"hash_key:field_id"` → HGET `hash_key` field `field_id`
-/// Empty formula → value is null.
-async fn push_homepage_data(hub: &Arc<WsHub>, client_id: &str) {
-    let points = {
-        let Some(handle) = hub.clients.get(client_id) else {
-            return;
-        };
-        let Ok(sub) = handle.sub.read() else { return };
-        sub.homepage_points.clone()
-    };
+/// Build one station-wide snapshot per tick for all homepage subscribers.
+pub(crate) async fn run_homepage_push(
+    hub: Arc<WsHub>,
+    devices: Arc<HomepageDevices>,
+    shutdown: CancellationToken,
+    interval_secs: u64,
+) {
+    let mut interval = tokio::time::interval(Duration::from_secs(interval_secs));
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            _ = shutdown.cancelled() => break,
+            _ = interval.tick() => push_homepage_data(&hub, &devices).await,
+        }
+    }
+}
 
-    if points.is_empty() {
+async fn push_homepage_data(hub: &WsHub, devices: &HomepageDevices) {
+    let client_ids: Vec<_> = hub
+        .clients
+        .iter()
+        .filter_map(|client| {
+            let sub = client.sub.read().ok()?;
+            (sub.source == "homepage").then(|| client.key().clone())
+        })
+        .collect();
+    if client_ids.is_empty() {
         return;
     }
 
-    let mut updates = Vec::with_capacity(points.len());
-    for pt in &points {
-        let value = if !pt.formula.is_empty() {
-            let parts: Vec<&str> = pt.formula.rsplitn(2, ':').collect();
-            if parts.len() == 2 {
-                let field_id = parts[0];
-                let hash_key = parts[1];
-                match hub.rtdb.hash_get(hash_key, field_id).await {
-                    Ok(Some(bytes)) => String::from_utf8_lossy(&bytes)
-                        .parse::<f64>()
-                        .ok()
-                        .and_then(serde_json::Number::from_f64)
-                        .map(Value::Number)
-                        .unwrap_or(Value::Null),
-                    _ => Value::Null,
-                }
-            } else {
-                Value::Null
-            }
-        } else {
-            Value::Null
-        };
-
-        updates.push(json!({
-            "id": pt.id,
-            "name": pt.name,
-            "values": value,
-            "unit": pt.unit,
-            "imgurl": pt.imgurl,
-        }));
-    }
-
-    let now = Utc::now().timestamp();
-    let msg = json!({
+    let now = Utc::now();
+    let (updates, statuses) = tokio::join!(
+        homepage_updates(&hub.db, hub.rtdb.as_ref()),
+        devices.statuses(hub.rtdb.as_ref(), now.timestamp_millis()),
+    );
+    let statuses = statuses
+        .inspect_err(|error| debug!(%error, "Homepage device status unavailable"))
+        .ok();
+    let message = json!({
         "type": "homepage_batch",
-        "id": format!("homepage_batch_{}", now),
-        "timestamp": now,
-        "data": { "updates": updates }
+        "id": format!("homepage_batch_{}", now.timestamp()),
+        "timestamp": now.timestamp(),
+        "data": { "updates": updates, "devices": statuses },
     })
     .to_string();
-    hub.send_to(client_id, msg);
+    for id in client_ids {
+        if let Some(client) = hub.clients.get(&id)
+            && let Ok(sub) = client.sub.read()
+            && sub.source == "homepage"
+        {
+            let _ = client.tx.send(message.clone());
+        }
+    }
+}
+
+async fn homepage_updates(db: &SqlitePool, rtdb: &impl Rtdb) -> Vec<Value> {
+    let points = load_homepage_points(db).await;
+    futures::stream::iter(points)
+        .map(|point| async move {
+            let (value, ts) = match point.formula.rsplit_once(':') {
+                Some((key, field)) if !key.is_empty() && !field.is_empty() => {
+                    let timestamp_key = KeySpaceConfig::point_timestamp_key(key);
+                    let (value, ts) = tokio::join!(
+                        rtdb.hash_get(key, field),
+                        rtdb.hash_get(&timestamp_key, field),
+                    );
+                    (
+                        value.ok().flatten().as_deref().and_then(finite_number),
+                        ts.ok().flatten().as_deref().and_then(sample_timestamp),
+                    )
+                },
+                _ => (None, None),
+            };
+            json!({
+                "id": point.id,
+                "name": point.name,
+                "values": value,
+                "ts": value.and(ts),
+                "unit": point.unit,
+                "imgurl": point.imgurl,
+            })
+        })
+        .buffered(6)
+        .collect()
+        .await
 }
 
 async fn push_rule_data(hub: &Arc<WsHub>, client_id: &str, rule_id: i64) {
@@ -675,13 +702,6 @@ async fn handle_client_message(hub: &WsHub, client_id: &str, text: &str) {
             let interval_ms: u64 = data["data"]["interval"].as_u64().unwrap_or(1000);
             let is_homepage = source == "homepage";
 
-            // Load homepage points once from DB when subscribing to "homepage" source.
-            let homepage_points = if is_homepage {
-                load_homepage_points(&hub.db).await
-            } else {
-                Vec::new()
-            };
-
             let ack = if is_homepage {
                 json!({
                     "type": "subscribe_ack",
@@ -697,27 +717,13 @@ async fn handle_client_message(hub: &WsHub, client_id: &str, text: &str) {
                     "data": { "subscribed": &channels, "failed": [] }
                 })
             };
-            hub.update_subscription(
-                client_id,
-                source,
-                channels,
-                data_types,
-                interval_ms,
-                homepage_points,
-            );
+            hub.update_subscription(client_id, source, channels, data_types, interval_ms);
             hub.send_to(client_id, ack.to_string());
         },
 
         "unsubscribe" => {
             let source = data["data"]["source"].as_str().unwrap_or("inst");
-            hub.update_subscription(
-                client_id,
-                source.to_string(),
-                Vec::new(),
-                Vec::new(),
-                1000,
-                Vec::new(),
-            );
+            hub.clear_subscription(client_id, source);
             let ack = json!({
                 "type": "unsubscribe_ack",
                 "id": format!("{}_ack", data["id"].as_str().unwrap_or("unsub")),
@@ -804,6 +810,87 @@ fn error_msg(code: &str, message: &str, request_id: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn homepage_unsubscribe_stops_push_and_retains_other_sources() -> anyhow::Result<()> {
+        let db = SqlitePool::connect("sqlite::memory:").await?;
+        let redis =
+            common::redis::RedisClient::with_config_no_ping(common::redis::RedisPoolConfig {
+                url: "redis://127.0.0.1:1".into(),
+                min_idle: Some(0),
+                ..Default::default()
+            })
+            .await?;
+        let hub = WsHub::new(
+            Arc::new(voltage_rtdb::RedisRtdb::from_client(Arc::new(redis))),
+            db,
+        );
+        let devices = HomepageDevices::new()?;
+        let id = "homepage-test";
+        let mut messages = hub.register(id.into(), String::new());
+        let unsubscribe = r#"{"id":"stop-home","type":"unsubscribe","data":{"source":"homepage"}}"#;
+
+        handle_client_message(
+            &hub,
+            id,
+            r#"{"id":"start-home","type":"subscribe","data":{"source":"homepage"}}"#,
+        )
+        .await;
+        let ack: Value = serde_json::from_str(&messages.try_recv()?)?;
+        assert_eq!(ack["data"]["source"], "homepage");
+
+        handle_client_message(&hub, id, unsubscribe).await;
+        let ack: Value = serde_json::from_str(&messages.try_recv()?)?;
+        assert_eq!(ack["type"], "unsubscribe_ack");
+        {
+            let client = hub.clients.get(id).expect("registered client");
+            let sub = client.sub.read().expect("subscription lock");
+            assert!(sub.source.is_empty());
+        }
+        push_homepage_data(&hub, &devices).await;
+        assert!(matches!(
+            messages.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+
+        hub.update_subscription(id, "inst".into(), vec![12], vec!["M".into()], 1000);
+        handle_client_message(&hub, id, unsubscribe).await;
+        let client = hub.clients.get(id).expect("registered client");
+        let sub = client.sub.read().expect("subscription lock");
+        assert_eq!(sub.source, "inst");
+        assert_eq!(sub.channels, [12]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn homepage_updates_use_point_sample_timestamps() -> anyhow::Result<()> {
+        let db = SqlitePool::connect("sqlite::memory:").await?;
+        crate::db::create_tables(&db).await?;
+        let rtdb = voltage_rtdb::MemoryRtdb::new();
+        let keys = KeySpaceConfig::production_cached();
+        let key = keys.instance_measurement_key(1);
+        sqlx::query(
+            "INSERT INTO calculated_points (id, name, formula) VALUES (1, 'PV', ?), (2, 'DG', ?)",
+        )
+        .bind(format!("{key}:1"))
+        .bind(format!("{key}:2"))
+        .execute(&db)
+        .await?;
+        rtdb.hash_set(&key, "1", Bytes::from_static(b"0")).await?;
+        rtdb.hash_set(&key, "2", Bytes::from_static(b"32")).await?;
+        rtdb.hash_set(
+            &keys.instance_measurement_ts_key(1),
+            "1",
+            Bytes::from_static(b"1800000000000"),
+        )
+        .await?;
+
+        let updates = homepage_updates(&db, &rtdb).await;
+        assert_eq!(updates[0]["values"], json!(0.0));
+        assert_eq!(updates[0]["ts"], json!(1_800_000_000_000i64));
+        assert_eq!(updates[1]["ts"], Value::Null);
+        Ok(())
+    }
 
     #[tokio::test]
     async fn subscription_masks_enum_points_without_a_snapshot_and_keeps_raw_values()

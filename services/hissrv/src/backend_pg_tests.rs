@@ -37,6 +37,13 @@ async fn seed(backend: &PostgresBackend, key: &str, point: &str, count: i64) {
     backend.write_batch(points).await.unwrap();
 }
 
+fn last(seconds: i64) -> Option<IntervalQuery> {
+    Some(IntervalQuery {
+        seconds,
+        aggregation: crate::models::IntervalAggregation::Last,
+    })
+}
+
 #[tokio::test]
 #[ignore = "requires HISSRV_TEST_DATABASE_URL pointing to a test PostgreSQL server"]
 async fn capped_history_spans_full_day_and_preserves_raw_samples() {
@@ -144,7 +151,7 @@ async fn interval_query_covers_full_day_without_legacy_truncation() {
             start(),
             end,
             300,
-            Some(60),
+            last(60),
         )
         .await
         .unwrap();
@@ -194,7 +201,7 @@ async fn interval_query_keeps_gaps_boundaries_and_null_last_readings() {
     ];
     let end = start() + Duration::seconds(901);
     let result = backend
-        .query_batch(&series, start(), end, 1, Some(300))
+        .query_batch(&series, start(), end, 1, last(300))
         .await
         .unwrap();
     assert_eq!(result.len(), 3);
@@ -223,7 +230,7 @@ async fn interval_query_keeps_gaps_boundaries_and_null_last_readings() {
             start(),
             start() + Duration::seconds(900),
             1,
-            Some(300),
+            last(300),
         )
         .await
         .unwrap();
@@ -231,10 +238,141 @@ async fn interval_query_keeps_gaps_boundaries_and_null_last_readings() {
     assert_eq!(exact[0].data.last().unwrap().value, Some(5.0));
     // Very large valid intervals must not overflow when forming bucket timestamps.
     let huge = backend
-        .query_batch(&series[1..2], start(), end, 1, Some(i64::MAX))
+        .query_batch(&series[1..2], start(), end, 1, last(i64::MAX))
         .await
         .unwrap();
     assert_eq!(huge[0].count, 1);
     assert_eq!(huge[0].data[0].value, Some(6.0));
+    backend.pool.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires HISSRV_TEST_DATABASE_URL pointing to a test PostgreSQL server"]
+async fn peak_query_preserves_the_real_peak_time_and_full_sample_summary() {
+    let backend = backend().await;
+    backend
+        .write_batch(
+            [(0, 1.0), (30, 9.0), (60, 3.0), (180, 99.0)]
+                .into_iter()
+                .map(|(sec, value)| DataPoint {
+                    time: start() + Duration::seconds(sec),
+                    redis_key: "fixture".into(),
+                    point_id: "1".into(),
+                    value: Some(value),
+                    string_value: None,
+                })
+                .collect(),
+        )
+        .await
+        .unwrap();
+    let series = backend
+        .query_batch(
+            &[("fixture".into(), "1".into())],
+            start(),
+            start() + Duration::seconds(180),
+            1,
+            Some(IntervalQuery {
+                seconds: 60,
+                aggregation: IntervalAggregation::Max,
+            }),
+        )
+        .await
+        .unwrap();
+    let point = &series[0];
+    assert_eq!(
+        point
+            .data
+            .iter()
+            .map(|sample| sample.value)
+            .collect::<Vec<_>>(),
+        [Some(9.0), Some(3.0), None]
+    );
+    let peak_time = fmt_ts(&(start() + Duration::seconds(30)));
+    assert_eq!(
+        point.data[0].observed_at.as_deref(),
+        Some(peak_time.as_str())
+    );
+    let summary = point.summary.as_ref().unwrap();
+    assert_eq!(
+        (summary.minimum, summary.maximum, summary.average),
+        (1.0, 9.0, 5.0)
+    );
+    assert_eq!(
+        summary.maximum_time.parse::<DateTime<Utc>>().unwrap(),
+        start() + Duration::seconds(30)
+    );
+    assert!(!point.truncated);
+    let raw = backend
+        .query_batch(
+            &[("fixture".into(), "1".into())],
+            start(),
+            start() + Duration::seconds(180),
+            2,
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(raw[0].truncated);
+    backend.pool.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires HISSRV_TEST_DATABASE_URL pointing to a test PostgreSQL server"]
+async fn counter_buckets_check_both_boundaries_and_every_record_for_resets() {
+    let backend = backend().await;
+    backend
+        .write_batch(
+            [
+                (-30, Some(10.0)),
+                (50, Some(11.0)),
+                (299, Some(14.0)),
+                (310, Some(15.0)),
+                (350, Some(1.0)),
+                (600, Some(16.0)),
+                (700, None),
+                (900, Some(18.0)),
+                (960, Some(19.0)),
+            ]
+            .into_iter()
+            .map(|(secs, value)| DataPoint {
+                time: start() + Duration::seconds(secs),
+                redis_key: "inst:1:M".into(),
+                point_id: "101".into(),
+                value,
+                string_value: None,
+            })
+            .collect(),
+        )
+        .await
+        .unwrap();
+    let result = backend
+        .query_batch(
+            &[("inst:1:M".into(), "101".into())],
+            start(),
+            start() + Duration::seconds(1261),
+            5000,
+            Some(IntervalQuery {
+                seconds: 300,
+                aggregation: IntervalAggregation::Counter,
+            }),
+        )
+        .await
+        .unwrap();
+    let data = &result[0].data;
+    assert_eq!(
+        data.iter().map(|point| point.value).collect::<Vec<_>>(),
+        [Some(4.0), None, None, Some(1.0), None]
+    );
+    let reset = data[1].counter_reset.as_ref().unwrap();
+    assert_eq!(
+        parse_time(&reset.time).unwrap(),
+        start() + Duration::seconds(350)
+    );
+    assert_eq!(reset.value, 16.0);
+    assert_eq!(reset.increase_before, Some(1.0));
+    assert!(
+        data[2].counter_reset.is_none(),
+        "null inside bucket is a gap"
+    );
     backend.pool.close().await;
 }

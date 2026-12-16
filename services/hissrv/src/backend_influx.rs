@@ -13,7 +13,9 @@ use async_trait::async_trait;
 
 use chrono::{DateTime, Utc};
 
-use crate::models::{DataPoint, DataStats, HistoryRecord, QueryRangeParams, SeriesResult};
+use crate::models::{
+    DataPoint, DataStats, HistoryRecord, IntervalQuery, QueryRangeParams, SeriesResult,
+};
 use crate::storage::StorageBackend;
 
 pub struct InfluxDbBackend;
@@ -64,7 +66,7 @@ impl StorageBackend for InfluxDbBackend {
         _start_time: DateTime<Utc>,
         _end_time: DateTime<Utc>,
         _limit_per_series: i64,
-        _interval_seconds: Option<i64>,
+        _interval: Option<IntervalQuery>,
     ) -> anyhow::Result<Vec<SeriesResult>> {
         anyhow::bail!("InfluxDB backend is not yet implemented")
     }

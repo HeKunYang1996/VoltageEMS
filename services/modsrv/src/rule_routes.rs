@@ -685,8 +685,9 @@ async fn validate_enabled_rule(
         return Ok(());
     }
 
-    let invalid_flow =
-        || ModSrvError::InvalidRule("请先配置有效的规则流程，再启用规则".to_string());
+    let invalid_flow = || {
+        ModSrvError::InvalidRule("Configure a valid rule flow before enabling the rule".to_string())
+    };
     let flow: voltage_rules::RuleFlow =
         serde_json::from_str(&nodes_json).map_err(|_| invalid_flow())?;
     if flow.start_node.trim().is_empty()

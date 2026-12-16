@@ -456,7 +456,7 @@ async fn test_empty_or_invalid_flow_cannot_be_enabled() -> Result<()> {
             body["error"]["message"]
                 .as_str()
                 .unwrap()
-                .contains("请先配置")
+                .contains("Configure a valid rule flow before enabling the rule")
         );
         let stored: (bool, String) =
             sqlx::query_as("SELECT enabled, updated_at FROM rules WHERE id = ?")

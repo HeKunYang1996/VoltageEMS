@@ -291,6 +291,8 @@ pub struct EventQueryParams {
     /// "trigger" or "recovery"
     pub event_type: Option<String>,
     pub service_type: Option<String>,
+    /// Exact channel ID. With service_type=inst this is the device instance ID.
+    pub channel_id: Option<i64>,
     pub warning_level: Option<i64>,
     /// Unix timestamp (seconds)
     pub start_time: Option<i64>,
@@ -321,7 +323,7 @@ pub fn resolve_pagination(
         Some(p) => {
             let p = p.max(1);
             let ps = page_size.unwrap_or(limit).clamp(1, MAX_PAGE_SIZE);
-            let offset = (p - 1) * ps;
+            let offset = (p - 1).saturating_mul(ps);
             (ps, offset, p, ps)
         },
         None => {

@@ -45,10 +45,10 @@ pub fn interval_bucket_count(
     interval_seconds: i64,
 ) -> anyhow::Result<i64> {
     if interval_seconds <= 0 {
-        anyhow::bail!("interval_seconds 必须是大于 0 的整数");
+        anyhow::bail!("interval_seconds must be a positive integer");
     }
     if end <= start {
-        anyhow::bail!("end_time 必须晚于 start_time");
+        anyhow::bail!("end_time must be after start_time");
     }
     let span = end - start;
     let seconds = span.num_seconds();
@@ -56,7 +56,7 @@ pub fn interval_bucket_count(
     let buckets = seconds / interval_seconds + i64::from(partial);
     if buckets > MAX_BATCH_POINTS {
         anyhow::bail!(
-            "当前时间范围和 interval_seconds 需要 {} 个时间段，超过每条曲线 {} 段的上限，请增大间隔或缩短时间范围",
+            "The requested time range and interval_seconds require {} time buckets, exceeding the limit of {} per series. Increase the interval or shorten the time range",
             buckets,
             MAX_BATCH_POINTS
         );
@@ -95,6 +95,24 @@ pub struct BatchQueryRequest {
     /// 从 start_time 起分桶，每桶取最后一条记录的值，空桶为 null。
     /// 每条曲线最多 5000 桶，超限返回 400，不会自动截断或改变间隔。
     pub interval_seconds: Option<i64>,
+    /// Bucket aggregation. Max also returns sample statistics. Counter returns
+    /// boundary differences and flags a single reset for the caller to interpret.
+    pub aggregation: Option<IntervalAggregation>,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum IntervalAggregation {
+    #[default]
+    Last,
+    Max,
+    Counter,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct IntervalQuery {
+    pub seconds: i64,
+    pub aggregation: IntervalAggregation,
 }
 
 /// One data point in a batch query response.
@@ -103,16 +121,44 @@ pub struct SeriesPoint {
     /// 无时间粒度时为原始时间；有时间粒度时为时间桶起点。
     pub time: String,
     pub value: Option<f64>,
+    /// Original sample timestamp for a bucket maximum.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub observed_at: Option<String>,
+    /// A single counter drop in the bucket. Value remains null until the
+    /// caller can tell whether the drop was an expected daily reset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub counter_reset: Option<CounterReset>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, ToSchema)]
+pub struct CounterReset {
+    pub time: String,
+    pub value: f64,
+    pub increase_before: Option<f64>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, ToSchema)]
+pub struct SeriesSummary {
+    pub minimum: f64,
+    pub minimum_time: String,
+    pub maximum: f64,
+    pub maximum_time: String,
+    pub average: f64,
 }
 
 /// Query result for one (redis_key, point_id) series.
-#[derive(Debug, Serialize, ToSchema)]
+#[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct SeriesResult {
     pub redis_key: String,
     pub point_id: String,
     /// 返回点数；时间粒度模式包含 value 为 null 的空段。
     pub count: usize,
     pub data: Vec<SeriesPoint>,
+    /// True when the raw query sampled down to its point limit.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary: Option<SeriesSummary>,
 }
 
 /// Response body for `POST /hisApi/data/batch-query`.
@@ -123,9 +169,9 @@ pub struct BatchQueryResponse {
     pub series: Vec<SeriesResult>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub interval_seconds: Option<i64>,
-    /// 时间粒度模式固定为 last，旧模式省略。
+    /// 时间粒度模式返回聚合方式，原始查询省略。
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub aggregation: Option<&'static str>,
+    pub aggregation: Option<IntervalAggregation>,
 }
 
 /// Query string parameters for `GET /hisApi/data/query`.

@@ -463,6 +463,7 @@ async fn real_router_requires_login_and_accepts_every_role() {
     let config = Arc::new(GatewayConfig::default());
     let app = crate::build_router(Arc::new(AppState {
         cloud_link: link.clone(),
+        homepage_devices: Arc::new(crate::homepage_devices::HomepageDevices::new().unwrap()),
         weather: crate::routes_weather::WeatherService::new().unwrap(),
         db: db.clone(),
         ws_hub: WsHub::new(rtdb.clone(), db.clone()),

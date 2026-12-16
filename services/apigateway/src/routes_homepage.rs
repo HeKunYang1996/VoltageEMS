@@ -200,7 +200,7 @@ pub async fn reset_points(State(state): State<Arc<AppState>>) -> impl IntoRespon
             "message": "Default settings restored",
             "data": {
                 "imported_count": count,
-                "note": "所有自定义点位已被删除，已导入默认点位数据",
+                "note": "All custom points were removed and the default points were restored",
             }
         }))
         .into_response(),

@@ -4,7 +4,8 @@
 
 use anyhow::{Context, Result};
 use chrono::{TimeZone, Utc};
-use sqlx::SqlitePool;
+use serde::Serialize;
+use sqlx::{QueryBuilder, Sqlite, SqlitePool};
 use tracing::{debug, info};
 
 #[cfg(test)]
@@ -16,6 +17,62 @@ use crate::models::{
     Alert, AlertEvent, AlertQueryParams, AlertRule, AlertRuleView, EventQueryParams, PagedData,
     RuleQueryParams, resolve_pagination,
 };
+
+#[derive(Serialize)]
+pub struct AlertOverview {
+    pub levels: [i64; 3],
+    pub other: i64,
+    pub unassigned: i64,
+    pub devices: Vec<AlertRank>,
+}
+
+#[derive(Serialize)]
+pub struct AlertRank {
+    pub instance_id: i64,
+    pub name: String,
+    pub total: i64,
+    pub critical: i64,
+}
+
+#[derive(sqlx::FromRow)]
+struct OverviewRow {
+    instance_id: Option<i64>,
+    name: Option<String>,
+    level: Option<i64>,
+    total: i64,
+    extra: i64,
+}
+
+pub async fn alert_overview(pool: &SqlitePool, start: i64, end: i64) -> Result<AlertOverview> {
+    let rows = sqlx::query_as::<_, OverviewRow>(include_str!("alert_overview.sql"))
+        .bind(start)
+        .bind(end)
+        .fetch_all(pool)
+        .await?;
+    let mut result = AlertOverview {
+        levels: [0; 3],
+        other: 0,
+        unassigned: 0,
+        devices: Vec::new(),
+    };
+    for row in rows {
+        if let Some(instance_id) = row.instance_id {
+            result.devices.push(AlertRank {
+                instance_id,
+                name: row.name.unwrap_or_else(|| "Unnamed device".to_owned()),
+                total: row.total,
+                critical: row.extra,
+            });
+        } else {
+            match row.level {
+                Some(level @ 1..=3) => result.levels[level as usize - 1] = row.total,
+                _ => result.other += row.total,
+            }
+            result.unassigned += row.extra;
+        }
+    }
+    Ok(result)
+}
 
 // ============================================================================
 // Schema creation
@@ -116,6 +173,11 @@ pub async fn create_tables(pool: &SqlitePool) -> Result<()> {
     add_column_if_missing(pool, "alert_event", "unit", "TEXT").await?;
 
     migrate_alert_event_rule_reference(pool).await?;
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_alert_event_triggered_at ON alert_event(triggered_at)",
+    )
+    .execute(pool)
+    .await?;
 
     info!("Alert tables ready");
     Ok(())
@@ -834,93 +896,70 @@ async fn resolve_alerts_by_rule_id_tx(
 // AlertEvent queries
 // ============================================================================
 
+fn event_query<'q>(select: &'static str, params: &'q EventQueryParams) -> QueryBuilder<'q, Sqlite> {
+    let mut query = QueryBuilder::new(select);
+    query.push(" FROM alert_event WHERE 1 = 1");
+    if let Some(keyword) = &params.keyword {
+        let pattern = format!("%{keyword}%");
+        query
+            .push(" AND (rule_name LIKE ")
+            .push_bind(pattern.clone())
+            .push(" OR CAST(channel_id AS TEXT) LIKE ")
+            .push_bind(pattern.clone())
+            .push(" OR CAST(point_id AS TEXT) LIKE ")
+            .push_bind(pattern)
+            .push(")");
+    }
+    if let Some(rule_id) = params.rule_id {
+        query.push(" AND rule_id = ").push_bind(rule_id);
+    }
+    if let Some(event_type) = &params.event_type {
+        query.push(" AND event_type = ").push_bind(event_type);
+    }
+    if let Some(service_type) = &params.service_type {
+        query.push(" AND service_type = ").push_bind(service_type);
+    }
+    if let Some(channel_id) = params.channel_id {
+        query.push(" AND channel_id = ").push_bind(channel_id);
+    }
+    if let Some(warning_level) = params.warning_level {
+        query.push(" AND warning_level = ").push_bind(warning_level);
+    }
+    if let Some(start_time) = params.start_time {
+        query.push(" AND triggered_at >= ").push_bind(start_time);
+    }
+    if let Some(end_time) = params.end_time {
+        query.push(" AND triggered_at <= ").push_bind(end_time);
+    }
+    query
+}
+
+const EVENT_ORDER: &str = " ORDER BY triggered_at DESC, id DESC";
+
 pub async fn list_events(
     pool: &SqlitePool,
     params: &EventQueryParams,
 ) -> Result<PagedData<AlertEvent>> {
-    let mut cond_strings: Vec<String> = Vec::new();
-
-    // keyword: fuzzy match across rule_name, channel_id, point_id
-    if params.keyword.is_some() {
-        cond_strings.push(
-            "(rule_name LIKE ? OR CAST(channel_id AS TEXT) LIKE ? OR CAST(point_id AS TEXT) LIKE ?)"
-                .to_string(),
-        );
-    }
-    if params.rule_id.is_some() {
-        cond_strings.push("rule_id = ?".to_string());
-    }
-    if params.event_type.is_some() {
-        cond_strings.push("event_type = ?".to_string());
-    }
-    if params.service_type.is_some() {
-        cond_strings.push("service_type = ?".to_string());
-    }
-    if params.warning_level.is_some() {
-        cond_strings.push("warning_level = ?".to_string());
-    }
-    if params.start_time.is_some() {
-        cond_strings.push("triggered_at >= ?".to_string());
-    }
-    if params.end_time.is_some() {
-        cond_strings.push("triggered_at <= ?".to_string());
-    }
-
-    let where_clause = if cond_strings.is_empty() {
-        "1=1".to_string()
-    } else {
-        cond_strings.join(" AND ")
-    };
-
-    let count_sql = format!("SELECT COUNT(*) FROM alert_event WHERE {}", where_clause);
-    let data_sql = format!(
-        "SELECT * FROM alert_event WHERE {} ORDER BY triggered_at DESC LIMIT ? OFFSET ?",
-        where_clause
-    );
-
-    macro_rules! bind_event_params {
-        ($q:expr_2021) => {{
-            let mut q = $q;
-            if let Some(ref kw) = params.keyword {
-                let pat = format!("%{}%", kw);
-                q = q.bind(pat.clone()).bind(pat.clone()).bind(pat);
-            }
-            if let Some(v) = params.rule_id {
-                q = q.bind(v);
-            }
-            if let Some(ref v) = params.event_type {
-                q = q.bind(v.clone());
-            }
-            if let Some(ref v) = params.service_type {
-                q = q.bind(v.clone());
-            }
-            if let Some(v) = params.warning_level {
-                q = q.bind(v);
-            }
-            if let Some(v) = params.start_time {
-                q = q.bind(v);
-            }
-            if let Some(v) = params.end_time {
-                q = q.bind(v);
-            }
-            q
-        }};
-    }
-
-    let total: i64 = bind_event_params!(sqlx::query_scalar::<_, i64>(&count_sql))
-        .fetch_one(pool)
+    let (limit, offset, page, page_size) =
+        resolve_pagination(params.page, params.page_size, params.skip, params.limit);
+    let mut tx = pool.begin().await?;
+    let total = event_query("SELECT COUNT(*)", params)
+        .build_query_scalar()
+        .fetch_one(&mut *tx)
         .await
         .context("count events")?;
 
-    let (eff_limit, offset, page, page_size) =
-        resolve_pagination(params.page, params.page_size, params.skip, params.limit);
-
-    let list: Vec<AlertEvent> = bind_event_params!(sqlx::query_as::<_, AlertEvent>(&data_sql))
-        .bind(eff_limit)
-        .bind(offset)
-        .fetch_all(pool)
+    let list = event_query("SELECT *", params)
+        .push(EVENT_ORDER)
+        .push(" LIMIT ")
+        .push_bind(limit)
+        .push(" OFFSET ")
+        .push_bind(offset)
+        .build_query_as()
+        .fetch_all(&mut *tx)
         .await
         .context("list events")?;
+    tx.commit().await?;
 
     Ok(PagedData {
         total,
@@ -934,68 +973,12 @@ pub async fn get_all_events_for_export(
     pool: &SqlitePool,
     params: &EventQueryParams,
 ) -> Result<Vec<AlertEvent>> {
-    let mut cond_strings: Vec<String> = Vec::new();
-    if params.keyword.is_some() {
-        cond_strings.push(
-            "(rule_name LIKE ? OR CAST(channel_id AS TEXT) LIKE ? OR CAST(point_id AS TEXT) LIKE ?)"
-                .to_string(),
-        );
-    }
-    if params.rule_id.is_some() {
-        cond_strings.push("rule_id = ?".to_string());
-    }
-    if params.event_type.is_some() {
-        cond_strings.push("event_type = ?".to_string());
-    }
-    if params.service_type.is_some() {
-        cond_strings.push("service_type = ?".to_string());
-    }
-    if params.warning_level.is_some() {
-        cond_strings.push("warning_level = ?".to_string());
-    }
-    if params.start_time.is_some() {
-        cond_strings.push("triggered_at >= ?".to_string());
-    }
-    if params.end_time.is_some() {
-        cond_strings.push("triggered_at <= ?".to_string());
-    }
-
-    let where_clause = if cond_strings.is_empty() {
-        "1=1".to_string()
-    } else {
-        cond_strings.join(" AND ")
-    };
-
-    let sql = format!(
-        "SELECT * FROM alert_event WHERE {} ORDER BY triggered_at DESC",
-        where_clause
-    );
-
-    let mut q = sqlx::query_as::<_, AlertEvent>(&sql);
-    if let Some(ref kw) = params.keyword {
-        let pat = format!("%{}%", kw);
-        q = q.bind(pat.clone()).bind(pat.clone()).bind(pat);
-    }
-    if let Some(v) = params.rule_id {
-        q = q.bind(v);
-    }
-    if let Some(ref v) = params.event_type {
-        q = q.bind(v.clone());
-    }
-    if let Some(ref v) = params.service_type {
-        q = q.bind(v.clone());
-    }
-    if let Some(v) = params.warning_level {
-        q = q.bind(v);
-    }
-    if let Some(v) = params.start_time {
-        q = q.bind(v);
-    }
-    if let Some(v) = params.end_time {
-        q = q.bind(v);
-    }
-
-    q.fetch_all(pool).await.context("export events")
+    event_query("SELECT *", params)
+        .push(EVENT_ORDER)
+        .build_query_as()
+        .fetch_all(pool)
+        .await
+        .context("export events")
 }
 
 // ============================================================================

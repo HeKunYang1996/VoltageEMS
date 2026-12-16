@@ -11,7 +11,9 @@ use sqlx::{PgPool, Row};
 use tracing::{info, warn};
 
 use crate::backend_pg::PostgresBackend;
-use crate::models::{DataPoint, DataStats, HistoryRecord, QueryRangeParams, SeriesResult};
+use crate::models::{
+    DataPoint, DataStats, HistoryRecord, IntervalQuery, QueryRangeParams, SeriesResult,
+};
 use crate::storage::StorageBackend;
 
 pub struct TimescaleDbBackend {
@@ -152,16 +154,10 @@ impl StorageBackend for TimescaleDbBackend {
         start_time: chrono::DateTime<Utc>,
         end_time: chrono::DateTime<Utc>,
         limit_per_series: i64,
-        interval_seconds: Option<i64>,
+        interval: Option<IntervalQuery>,
     ) -> anyhow::Result<Vec<SeriesResult>> {
         self.inner
-            .query_batch(
-                series,
-                start_time,
-                end_time,
-                limit_per_series,
-                interval_seconds,
-            )
+            .query_batch(series, start_time, end_time, limit_per_series, interval)
             .await
     }
 

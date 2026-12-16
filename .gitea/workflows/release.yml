@@ -16,8 +16,26 @@ jobs:
   pre-check:
     name: Pre-Release Check
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
 
     steps:
+      - name: Validate Release Tag
+        id: version
+        run: |
+          VERSION=${GITHUB_REF_NAME#v}
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid release tag: $GITHUB_REF_NAME" >&2
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITEA_OUTPUT"
+          if [[ "$VERSION" == *-* ]]; then
+            echo "prerelease=true" >> "$GITEA_OUTPUT"
+          else
+            echo "prerelease=false" >> "$GITEA_OUTPUT"
+          fi
+
       - uses: actions/checkout@v4
         with:
           submodules: true
@@ -42,8 +60,12 @@ jobs:
   # ============================================================================
   build:
     name: Build ${{ matrix.arch }} Installer
-    runs-on: ubuntu-latest
+    # Both labels select the Docker-capable runner; the first selects its job image.
+    runs-on: [ubuntu-latest, ubuntu-24.04]
     needs: pre-check
+    env:
+      RELEASE_VERSION: ${{ needs.pre-check.outputs.version }}
+      INSTALLER_FILE: MonarchEdge-${{ matrix.arch }}-${{ needs.pre-check.outputs.version }}.run
     strategy:
       fail-fast: false
       matrix:
@@ -58,22 +80,13 @@ jobs:
             cli_arch: x86_64
 
     steps:
+      - name: Check Docker
+        run: docker info --format 'Docker server version {{.ServerVersion}}'
+
       - uses: actions/checkout@v4
         with:
           submodules: true
           fetch-depth: 0
-
-      - name: Extract Version
-        id: version
-        run: |
-          VERSION=${GITHUB_REF_NAME#v}
-          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$ ]]; then
-            echo "Invalid release tag: $GITHUB_REF_NAME" >&2
-            exit 1
-          fi
-          echo "version=$VERSION" >> $GITEA_OUTPUT
-          echo "artifact_name=MonarchEdge-${{ matrix.arch }}-${VERSION}.run" >> $GITEA_OUTPUT
-          echo "Building version $VERSION for ${{ matrix.arch }}"
 
       - name: Setup Rust
         uses: ./.github/actions/setup-rust-toolchain
@@ -120,6 +133,7 @@ jobs:
           fi
 
       - name: Set up QEMU
+        if: matrix.arch == 'arm64'
         uses: docker/setup-qemu-action@v3
         with:
           platforms: ${{ matrix.docker_platform }}
@@ -128,9 +142,27 @@ jobs:
         uses: docker/setup-buildx-action@v3
 
       - name: Build Installer
+        shell: bash
+        env:
+          BUILD_ARCH: ${{ matrix.arch }}
+          BUILD_TARGET: ${{ matrix.target }}
         run: |
-          chmod +x scripts/build-installer.sh
-          ./scripts/build-installer.sh "${{ steps.version.outputs.version }}" "${{ matrix.arch }}" "${{ matrix.target }}"
+          # act_runner v0.4.1 stops reporting task updates when a step is silent.
+          (
+            timer_pid=
+            trap 'if [[ -n "$timer_pid" ]]; then kill "$timer_pid" 2>/dev/null || true; fi; exit 0' TERM
+            while true; do
+              sleep 60 &
+              timer_pid=$!
+              wait "$timer_pid"
+              echo "Installer build for $BUILD_ARCH is still running"
+            done
+          ) &
+          heartbeat_pid=$!
+          trap 'kill "$heartbeat_pid" 2>/dev/null || true; wait "$heartbeat_pid" 2>/dev/null || true' EXIT
+
+          echo "Building version $RELEASE_VERSION for $BUILD_ARCH"
+          timeout --verbose --kill-after=30s 60m bash scripts/build-installer.sh "$RELEASE_VERSION" "$BUILD_ARCH" "$BUILD_TARGET"
 
       - name: Package Standalone Monarch CLI
         run: |
@@ -143,7 +175,7 @@ jobs:
 
       - name: Verify Build Artifacts
         run: |
-          ARTIFACT="release/${{ steps.version.outputs.artifact_name }}"
+          ARTIFACT="release/$INSTALLER_FILE"
           if [[ ! -f "$ARTIFACT" ]]; then
             echo "ERROR: Build artifact not found: $ARTIFACT"
             ls -la release/ || echo "release directory not found"
@@ -156,7 +188,7 @@ jobs:
         uses: https://gitea.com/actions/gitea-upload-artifact@v4
         with:
           name: ${{ matrix.arch }}-installer
-          path: release/${{ steps.version.outputs.artifact_name }}
+          path: release/${{ env.INSTALLER_FILE }}
           retention-days: 7
           if-no-files-found: error
 
@@ -168,6 +200,7 @@ jobs:
             release/monarch-linux-${{ matrix.cli_arch }}.tar.gz
             release/monarch-linux-${{ matrix.cli_arch }}.tar.gz.sha256
           retention-days: 7
+          if-no-files-found: error
 
   # ============================================================================
   # Job 3: Create Gitea Release
@@ -175,7 +208,9 @@ jobs:
   release:
     name: Create Gitea Release
     runs-on: ubuntu-latest
-    needs: build
+    needs: [pre-check, build]
+    env:
+      RELEASE_VERSION: ${{ needs.pre-check.outputs.version }}
     permissions:
       code: read
       releases: write
@@ -185,29 +220,30 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Extract Version
-        id: version
-        run: |
-          VERSION=${GITHUB_REF_NAME#v}
-          echo "version=$VERSION" >> $GITEA_OUTPUT
-          if [[ "$VERSION" == *-* ]]; then
-            echo "prerelease=true" >> $GITEA_OUTPUT
-          else
-            echo "prerelease=false" >> $GITEA_OUTPUT
-          fi
-
       - name: Download All Artifacts
         uses: https://github.com/christopherHX/gitea-download-artifact@v4
         with:
           path: release/
           merge-multiple: true
 
-      - name: List Downloaded Artifacts
-        run: ls -lh release/
+      - name: Verify Downloaded Artifacts
+        shell: bash
+        run: |
+          for artifact in \
+            "release/MonarchEdge-arm64-$RELEASE_VERSION.run" \
+            "release/MonarchEdge-amd64-$RELEASE_VERSION.run" \
+            release/monarch-linux-{aarch64,x86_64}.tar.gz; do
+            if [[ ! -s "$artifact" ]]; then
+              echo "ERROR: Downloaded artifact missing or empty: $artifact" >&2
+              exit 1
+            fi
+          done
+          sha256sum --check release/monarch-linux-{aarch64,x86_64}.tar.gz.sha256
+          ls -lh release/
 
       - name: Generate Release Notes
         run: |
-          VERSION="${{ steps.version.outputs.version }}"
+          VERSION="$RELEASE_VERSION"
           TAG_NAME="${GITHUB_REF_NAME}"
 
           cat > release_notes.md << EOF
@@ -273,13 +309,13 @@ jobs:
       - name: Create Release
         uses: https://gitea.com/actions/gitea-release-action@v1
         with:
-          name: MonarchEdge ${{ steps.version.outputs.version }}
+          name: MonarchEdge ${{ env.RELEASE_VERSION }}
           body_path: release_notes.md
           draft: false
-          prerelease: ${{ steps.version.outputs.prerelease }}
+          prerelease: ${{ needs.pre-check.outputs.prerelease }}
           files: |
-            release/MonarchEdge-arm64-${{ steps.version.outputs.version }}.run
-            release/MonarchEdge-amd64-${{ steps.version.outputs.version }}.run
+            release/MonarchEdge-arm64-${{ env.RELEASE_VERSION }}.run
+            release/MonarchEdge-amd64-${{ env.RELEASE_VERSION }}.run
             release/monarch-linux-x86_64.tar.gz
             release/monarch-linux-x86_64.tar.gz.sha256
             release/monarch-linux-aarch64.tar.gz

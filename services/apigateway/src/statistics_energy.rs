@@ -1,0 +1,415 @@
+use std::collections::{BTreeMap, HashMap};
+
+use chrono::{DateTime, TimeDelta, Utc};
+use serde::Serialize;
+use voltage_rtdb::KeySpaceConfig;
+
+use crate::homepage_devices::{Device, DeviceKind, Inventory, product_kind};
+use crate::routes_charts::{HistoryPoint, HistorySeries, SeriesKey, unit_factor};
+use crate::statistics_range::{Range, midnight};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Metric {
+    Pv,
+    Diesel,
+    Load,
+    Charge,
+    Discharge,
+}
+
+pub(crate) const METRICS: [Metric; 5] = [
+    Metric::Pv,
+    Metric::Diesel,
+    Metric::Load,
+    Metric::Charge,
+    Metric::Discharge,
+];
+
+impl Metric {
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Self::Pv => "pv",
+            Self::Diesel => "diesel",
+            Self::Load => "load",
+            Self::Charge => "charge",
+            Self::Discharge => "discharge",
+        }
+    }
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Pv => "PV",
+            Self::Diesel => "DG",
+            Self::Load => "Load",
+            Self::Charge => "Charge",
+            Self::Discharge => "Discharge",
+        }
+    }
+
+    pub(crate) fn color(self) -> &'static str {
+        match self {
+            Self::Pv => "chart.pv",
+            Self::Diesel => "chart.dg",
+            Self::Load => "chart.load",
+            Self::Charge => "color.primary",
+            Self::Discharge => "chart.ess",
+        }
+    }
+}
+
+pub(crate) type History = HashMap<SeriesKey, HistorySeries>;
+
+pub(crate) struct Measurement {
+    pub(crate) key: SeriesKey,
+    pub(crate) factor: f64,
+    pub(crate) daily: bool,
+}
+
+impl Measurement {
+    pub(crate) fn find(device: &Device, names: &[&str], unit: &str) -> Option<Self> {
+        let points = device.points.as_ref()?;
+        names.iter().find_map(|name| {
+            let point = points
+                .measurements
+                .iter()
+                .find(|point| point.name.eq_ignore_ascii_case(name) && point.is_numeric())?;
+            Some(Self {
+                key: SeriesKey {
+                    redis_key: KeySpaceConfig::production_cached()
+                        .instance_measurement_key(device.id),
+                    point_id: point.id.to_string(),
+                },
+                factor: unit_factor(point.unit.as_deref()?, unit)?,
+                daily: name.contains("Today") || name.contains("Daily"),
+            })
+        })
+    }
+
+    pub(crate) fn value(&self, value: f64) -> Option<f64> {
+        let value = value * self.factor;
+        value.is_finite().then_some(value)
+    }
+}
+
+pub(crate) struct EnergySource {
+    pub(crate) id: u32,
+    pub(crate) metric: Metric,
+    boundary: &'static str,
+    pub(crate) point: Option<Measurement>,
+    pub(crate) definitions_available: bool,
+    pub(crate) max_power: Option<f64>,
+}
+
+pub(crate) fn energy_sources(inventory: &Inventory) -> Vec<EnergySource> {
+    let mut result = Vec::new();
+    for device in &inventory.devices {
+        let mut add = |metric, boundary, names: &[&str], max_power| {
+            result.push(EnergySource {
+                id: device.id,
+                metric,
+                boundary,
+                point: Measurement::find(device, names, "kWh"),
+                definitions_available: device.points.is_some(),
+                max_power,
+            });
+        };
+        match product_kind(&device.product_name) {
+            DeviceKind::Inverter => {
+                let ac = [
+                    "AC Energy Total",
+                    "Energy Total",
+                    "Total Energy",
+                    "AC Daily Energy",
+                    "Energy Today",
+                ];
+                let dc = ["PV Energy Total", "PV Energy Today", "PV Daily Energy"];
+                let (boundary, names) = if Measurement::find(device, &ac, "kWh").is_some() {
+                    ("PV AC output", ac.as_slice())
+                } else {
+                    // Current AC inverter templates still meter this counter at the PV input.
+                    ("PV DC input", dc.as_slice())
+                };
+                add(Metric::Pv, boundary, names, None);
+            },
+            DeviceKind::Hybrid => add(
+                Metric::Pv,
+                "PV DC input",
+                &["PV Energy Total", "PV Energy Today", "PV Daily Energy"],
+                None,
+            ),
+            DeviceKind::Battery => {
+                add(
+                    Metric::Charge,
+                    "Battery DC side",
+                    &["Charge Energy", "Daily Charge Energy"],
+                    None,
+                );
+                add(
+                    Metric::Discharge,
+                    "Battery DC side",
+                    &["Discharge Energy", "Daily Discharge Energy"],
+                    None,
+                );
+            },
+            DeviceKind::Diesel => add(
+                Metric::Diesel,
+                "Generator AC output",
+                &["AC Energy Total", "Diesel Energy", "AC Daily Energy"],
+                rated_power(device),
+            ),
+            DeviceKind::Meter if inventory.load_meters.contains(&device.id) => add(
+                Metric::Load,
+                "Load AC input",
+                &[
+                    "AC Import Energy Total",
+                    "Total Energy",
+                    "AC Import Daily Energy",
+                ],
+                None,
+            ),
+            _ => {},
+        }
+    }
+    result
+}
+
+fn rated_power(device: &Device) -> Option<f64> {
+    let property = device
+        .points
+        .as_ref()?
+        .properties
+        .iter()
+        .find(|p| p.name == "Max Power")?;
+    let raw = property.value.as_ref()?;
+    let value = raw.as_f64().or_else(|| raw.as_str()?.trim().parse().ok())?;
+    let unit = property
+        .unit
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("kW");
+    let value = value * unit_factor(unit, "kW")?;
+    (value.is_finite() && value > 0.0).then_some(value)
+}
+
+pub(crate) fn source_notes(sources: &[EnergySource]) -> Vec<String> {
+    let mut notes: Vec<_> = sources
+        .iter()
+        .filter(|s| s.point.is_none())
+        .map(|s| {
+            format!(
+                "No compatible {} energy counter for instance {}",
+                s.metric.name(),
+                s.id
+            )
+        })
+        .collect();
+    if METRICS.iter().copied().any(|m| {
+        !combine_sources(sources, m) && sources.iter().filter(|s| s.metric == m).count() > 1
+    }) {
+        notes.push(
+            "Energy counters measuring different electrical boundaries cannot be combined"
+                .to_owned(),
+        );
+    }
+    notes
+}
+
+fn combine_sources(sources: &[EnergySource], metric: Metric) -> bool {
+    let mut sources = sources.iter().filter(|s| s.metric == metric);
+    sources
+        .next()
+        .is_some_and(|first| sources.all(|s| s.boundary == first.boundary))
+}
+
+pub(crate) fn counter_value(
+    point: &Measurement,
+    sample: &HistoryPoint,
+    range: Range,
+    seconds: i64,
+) -> Option<f64> {
+    let value = sample.value.or_else(|| {
+        let reset = sample.counter_reset.as_ref()?;
+        if !point.daily {
+            return None;
+        }
+        let date = reset.time.with_timezone(&range.zone).date_naive();
+        let boundary = midnight(range.zone, date)?;
+        if sample.time == boundary && reset.time - boundary <= TimeDelta::minutes(5) {
+            Some(reset.value)
+        } else if reset.time == boundary && reset.time == range.bucket_end(sample.time, seconds) {
+            reset.increase_before
+        } else {
+            None
+        }
+    })?;
+    point.value(value)
+}
+
+pub(crate) struct EnergyData {
+    pub(crate) times: Vec<DateTime<Utc>>,
+    pub(crate) values: [Vec<Option<f64>>; 5],
+}
+
+impl EnergyData {
+    pub(crate) fn new(
+        sources: &[EnergySource],
+        history: &History,
+        range: Range,
+        interval: Option<i64>,
+    ) -> Self {
+        let source_values: Vec<_> = sources
+            .iter()
+            .map(|source| {
+                let Some(point) = &source.point else {
+                    return BTreeMap::new();
+                };
+                let Some(series) = history.get(&point.key) else {
+                    return BTreeMap::new();
+                };
+                if let Some(seconds) = interval {
+                    series
+                        .data
+                        .iter()
+                        .map(|sample| (sample.time, counter_value(point, sample, range, seconds)))
+                        .collect()
+                } else {
+                    raw_deltas(point, series, range)
+                }
+            })
+            .collect();
+        let times: Vec<_> = match interval {
+            Some(seconds) => ticks(range, seconds).collect(),
+            None => {
+                let mut times: Vec<_> = source_values
+                    .iter()
+                    .flat_map(|series| series.keys().copied())
+                    .collect();
+                times.sort_unstable();
+                times.dedup();
+                times
+            },
+        };
+        let values = METRICS.map(|metric| {
+            if !combine_sources(sources, metric) {
+                return vec![None; times.len()];
+            }
+            let matching: Vec<_> = sources
+                .iter()
+                .zip(&source_values)
+                .filter(|(s, _)| s.metric == metric)
+                .map(|(_, values)| values)
+                .collect();
+            times
+                .iter()
+                .map(|time| {
+                    complete_sum(
+                        matching
+                            .iter()
+                            .map(|series| series.get(time).copied().flatten()),
+                    )
+                })
+                .collect()
+        });
+        Self { times, values }
+    }
+
+    pub(crate) fn totals(&self) -> [Option<f64>; 5] {
+        self.values
+            .each_ref()
+            .map(|values| complete_sum(values.iter().copied()))
+    }
+}
+
+pub(crate) fn ticks(range: Range, seconds: i64) -> impl Iterator<Item = DateTime<Utc>> {
+    range.parts(seconds).into_iter().flat_map(move |part| {
+        std::iter::successors(Some(part.start), move |ts| {
+            ts.checked_add_signed(TimeDelta::seconds(seconds))
+        })
+        .take_while(move |ts| *ts < part.end)
+    })
+}
+
+pub(crate) fn complete_sum(values: impl IntoIterator<Item = Option<f64>>) -> Option<f64> {
+    let mut values = values.into_iter();
+    let first = values.next()??;
+    let total = values.try_fold(first, |sum, value| Some(sum + value?))?;
+    total.is_finite().then_some(total)
+}
+
+fn raw_deltas(
+    point: &Measurement,
+    series: &HistorySeries,
+    range: Range,
+) -> BTreeMap<DateTime<Utc>, Option<f64>> {
+    series
+        .data
+        .windows(2)
+        .filter_map(|samples| {
+            let [before, after] = samples else {
+                return None;
+            };
+            if after.time < range.start || after.time >= range.end {
+                return None;
+            }
+            let diff = before
+                .value
+                .zip(after.value)
+                .and_then(|(before_value, after_value)| {
+                    let duration = after.time - before.time;
+                    if series.truncated
+                        || duration <= TimeDelta::zero()
+                        || duration > TimeDelta::minutes(5)
+                        || !before_value.is_finite()
+                        || before_value < 0.0
+                        || after_value < 0.0
+                    {
+                        return None;
+                    }
+                    if after_value >= before_value {
+                        point.value(after_value - before_value)
+                    } else {
+                        let date = after.time.with_timezone(&range.zone).date_naive();
+                        (point.daily
+                            && midnight(range.zone, date)
+                                .is_some_and(|boundary| before.time < boundary))
+                        .then(|| point.value(after_value))
+                        .flatten()
+                    }
+                });
+            Some((after.time, diff))
+        })
+        .collect()
+}
+
+#[derive(Serialize)]
+pub(crate) struct Indicator {
+    key: &'static str,
+    value: Option<f64>,
+    unit: &'static str,
+    change: Option<f64>,
+    previous: Option<f64>,
+}
+
+pub(crate) fn indicators(current: &EnergyData, previous: Option<EnergyData>) -> Vec<Indicator> {
+    let current = current.totals();
+    let previous = previous.map(|data| data.totals()).unwrap_or([None; 5]);
+    METRICS
+        .into_iter()
+        .zip(current)
+        .zip(previous)
+        .map(|((metric, value), previous)| {
+            let change = value.zip(previous).and_then(|(value, previous)| {
+                (previous > 0.0)
+                    .then(|| (value / previous - 1.0) * 100.0)
+                    .filter(|v| v.is_finite())
+            });
+            Indicator {
+                key: metric.key(),
+                value,
+                unit: "kWh",
+                change,
+                previous,
+            }
+        })
+        .collect()
+}

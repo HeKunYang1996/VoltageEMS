@@ -27,15 +27,19 @@ use utoipa::OpenApi;
 use utoipa_swagger_ui::{Config, SwaggerUi};
 
 mod auth;
+mod chart_history;
+mod chart_statistics;
 mod cloud_link;
 mod config;
 mod config_services;
 mod config_versions;
 mod db;
+mod homepage_devices;
 mod middleware_auth;
 mod models;
 mod routes_auth;
 mod routes_broadcast;
+mod routes_charts;
 mod routes_cloud_link;
 mod routes_config;
 mod routes_homepage;
@@ -44,6 +48,8 @@ mod routes_operation_logs;
 mod routes_system;
 mod routes_weather;
 mod state;
+mod statistics_energy;
+mod statistics_range;
 mod weather_forecast;
 mod weather_location;
 mod ws;
@@ -85,6 +91,7 @@ use crate::ws::WsHub;
         routes_cloud_link::activate_cloud_link,
         routes_weather::get_weather,
         routes_homepage::list_points,
+        routes_charts::get_chart,
         routes_homepage::get_point,
         routes_homepage::update_point,
         routes_homepage::reset_points,
@@ -128,6 +135,7 @@ use crate::ws::WsHub;
     tags(
         (name = "Auth", description = "Authentication and user management"),
         (name = "Homepage", description = "Homepage calculated point CRUD"),
+        (name = "Charts", description = "Homepage and device history charts"),
         (name = "Network", description = "Network interface configuration"),
         (name = "Config", description = "System configuration export / import / upgrade"),
         (name = "CloudLink", description = "Cloud device activation"),
@@ -301,6 +309,7 @@ fn build_router(state: Arc<AppState>) -> Router {
     let protected_v1 = Router::new()
         .route("/cloud-link", get(routes_cloud_link::get_cloud_link))
         .route("/weather", get(routes_weather::get_weather))
+        .route("/charts/{chart_key}", post(routes_charts::get_chart))
         .route(
             "/cloud-link/activate",
             post(routes_cloud_link::activate_cloud_link),
@@ -480,6 +489,7 @@ async fn main() -> anyhow::Result<()> {
     let state = Arc::new(AppState {
         cloud_link,
         weather: routes_weather::WeatherService::new()?,
+        homepage_devices: Arc::new(homepage_devices::HomepageDevices::new()?),
         db: db_pool,
         rtdb,
         config: Arc::new(cfg),
@@ -502,6 +512,16 @@ async fn main() -> anyhow::Result<()> {
     tokio::spawn(async move {
         ws::run_data_push(push_hub, push_shutdown, push_interval).await;
     });
+
+    let homepage_hub = Arc::clone(&ws_hub);
+    let homepage_devices = Arc::clone(&state.homepage_devices);
+    let homepage_shutdown = shutdown.clone();
+    tokio::spawn(ws::run_homepage_push(
+        homepage_hub,
+        homepage_devices,
+        homepage_shutdown,
+        push_interval,
+    ));
 
     // ── HTTP server ───────────────────────────────────────────────────────────
     let app = build_router(Arc::clone(&state));

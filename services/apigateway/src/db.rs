@@ -267,18 +267,30 @@ pub async fn get_all_roles(pool: &SqlitePool) -> Result<Vec<Role>> {
         .await?)
 }
 
-pub async fn get_all_users_with_roles(pool: &SqlitePool) -> Result<Vec<UserWithRole>> {
+pub async fn list_users_with_roles(
+    pool: &SqlitePool,
+    limit: i64,
+    offset: i64,
+) -> Result<(Vec<UserWithRole>, i64)> {
+    let mut tx = pool.begin().await?;
+    let total = sqlx::query_scalar("SELECT COUNT(*) FROM users u JOIN roles r ON u.role_id = r.id")
+        .fetch_one(&mut *tx)
+        .await?;
     let rows = sqlx::query(
         "SELECT u.id, u.username, u.is_active, u.last_login, u.created_at, u.updated_at,
                 r.id AS role_id, r.name_en AS role_name_en, r.name_zh AS role_name_zh,
                 r.description AS role_description
          FROM users u JOIN roles r ON u.role_id = r.id
-         ORDER BY u.id",
+         ORDER BY u.id
+         LIMIT ? OFFSET ?",
     )
-    .fetch_all(pool)
+    .bind(limit)
+    .bind(offset)
+    .fetch_all(&mut *tx)
     .await?;
+    tx.commit().await?;
 
-    Ok(rows.into_iter().map(row_to_user_with_role).collect())
+    Ok((rows.into_iter().map(row_to_user_with_role).collect(), total))
 }
 
 // ── Calculated Points ─────────────────────────────────────────────────────────
@@ -408,4 +420,39 @@ pub async fn reset_calculated_points(pool: &SqlitePool) -> Result<i64> {
         .await?;
 
     Ok(count)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn user_list_paginates_in_id_order_with_unpaged_total() -> Result<()> {
+        let pool = SqlitePool::connect("sqlite::memory:").await?;
+        create_tables(&pool).await?;
+        init_roles(&pool).await?;
+        let first_id = create_user(&pool, "z-user", "unused", 1).await?;
+        let second_id = create_user(&pool, "a-user", "unused", 3).await?;
+
+        let (first, total) = list_users_with_roles(&pool, 1, 0).await?;
+        let (second, second_total) = list_users_with_roles(&pool, 1, 1).await?;
+        assert_eq!((total, second_total), (2, 2));
+        assert_eq!(
+            first.iter().map(|user| user.id).collect::<Vec<_>>(),
+            [first_id]
+        );
+        assert_eq!(
+            second.iter().map(|user| user.id).collect::<Vec<_>>(),
+            [second_id]
+        );
+        assert_eq!(second[0].role.name_en, "Viewer");
+        let (past_end, total) = list_users_with_roles(&pool, 1, 2).await?;
+        assert!(past_end.is_empty());
+        assert_eq!(total, 2);
+
+        let (unpaged, total) = list_users_with_roles(&pool, -1, 0).await?;
+        assert_eq!(total, 2);
+        assert_eq!(unpaged.len(), 2);
+        Ok(())
+    }
 }

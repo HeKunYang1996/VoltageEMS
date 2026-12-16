@@ -54,6 +54,7 @@ pub fn create_routes(state: Arc<AppState>) -> Router {
         .route("/alarmApi/alert-events/export", get(export_events_csv))
         // Statistics & monitor
         .route("/alarmApi/alert-statistics", get(alert_statistics))
+        .route("/alarmApi/alert-statistics/overview", get(alert_overview))
         .route("/alarmApi/monitor/status", get(monitor_status))
         .route("/alarmApi/monitor/check-rule/{id}", post(manual_check_rule))
         .route("/alarmApi/call-data", post(call_data))
@@ -101,6 +102,7 @@ pub fn create_routes(state: Arc<AppState>) -> Router {
         list_events,
         export_events_csv,
         alert_statistics,
+        alert_overview,
         monitor_status,
         manual_check_rule,
         call_data,
@@ -754,8 +756,9 @@ async fn resolve_alert(
 /// `alert_event` records every trigger and recovery transition, so a single
 /// alarm episode is two rows (one `event_type=trigger`, one
 /// `event_type=recovery`). Supports filter by rule_id / event_type /
-/// service_type / warning_level / time range (start_time/end_time, epoch
-/// seconds).
+/// service_type / channel_id / warning_level / time range (start_time/end_time,
+/// epoch seconds). To query a device, use service_type=inst with its instance ID
+/// as channel_id.
 ///
 /// Active (unresolved) alerts live in `alert` and only appear here once they
 /// recover or are deleted — use `/alarmApi/alerts` if you want "currently
@@ -898,6 +901,38 @@ async fn alert_statistics(State(state): State<Arc<AppState>>) -> impl IntoRespon
             server_error("Failed to get statistics")
         },
     }
+}
+
+#[derive(serde::Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+struct AlertOverviewQuery {
+    /// Inclusive original trigger time, Unix seconds.
+    start_time: i64,
+    /// Exclusive original trigger time, Unix seconds.
+    end_time: i64,
+}
+
+#[utoipa::path(get, path = "/alarmApi/alert-statistics/overview", tag = "Monitor",
+    params(AlertOverviewQuery),
+    responses((status = 200, description = "Alarm episode counts and top five devices")))]
+async fn alert_overview(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<AlertOverviewQuery>,
+) -> Result<Json<common::SuccessResponse<db::AlertOverview>>, common::AppError> {
+    if query.end_time <= query.start_time
+        || query.end_time.saturating_sub(query.start_time) > 94 * 86_400
+    {
+        return Err(common::AppError::bad_request(
+            "Expected a positive time range of at most 94 days",
+        ));
+    }
+    db::alert_overview(&state.db, query.start_time, query.end_time)
+        .await
+        .map(|result| Json(common::SuccessResponse::new(result)))
+        .map_err(|error| {
+            error!(%error, "Failed to load alarm overview");
+            common::AppError::internal_error("Failed to load alarm overview")
+        })
 }
 
 /// Monitor loop liveness and configuration snapshot.

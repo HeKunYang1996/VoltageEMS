@@ -404,7 +404,13 @@ async fn handle_write(state: Arc<AppState>, payload: Bytes) {
         },
         Ok(_) | Err(_) => {
             warn!(msg_id = %fallback_msg_id, "Invalid single-point write request");
-            publish_write_reply(&state, "fail", "单点写入下发失败", fallback_msg_id).await;
+            publish_write_reply(
+                &state,
+                "fail",
+                "Single-point write dispatch failed",
+                fallback_msg_id,
+            )
+            .await;
             return;
         },
     };
@@ -422,15 +428,33 @@ async fn handle_write(state: Arc<AppState>, payload: Bytes) {
     match response {
         Ok(resp) if resp.status().is_success() => {
             info!(msg_id = %req.msg_id, "Cloud single-point write dispatched");
-            publish_write_reply(&state, "success", "单点写入下发成功", req.msg_id).await;
+            publish_write_reply(
+                &state,
+                "success",
+                "Single-point write dispatched",
+                req.msg_id,
+            )
+            .await;
         },
         Ok(resp) => {
             warn!(status = %resp.status(), msg_id = %req.msg_id, "modsrv rejected single-point write");
-            publish_write_reply(&state, "fail", "单点写入下发失败", req.msg_id).await;
+            publish_write_reply(
+                &state,
+                "fail",
+                "Single-point write dispatch failed",
+                req.msg_id,
+            )
+            .await;
         },
         Err(e) => {
             warn!(error = %e, msg_id = %req.msg_id, "modsrv single-point write request failed");
-            publish_write_reply(&state, "fail", "单点写入下发失败", req.msg_id).await;
+            publish_write_reply(
+                &state,
+                "fail",
+                "Single-point write dispatch failed",
+                req.msg_id,
+            )
+            .await;
         },
     }
 }
@@ -459,7 +483,7 @@ async fn handle_call_data(state: Arc<AppState>, payload: Bytes) {
     // Reply first, then trigger the upload so the cloud gets an ACK immediately.
     let reply = CommandReply {
         result: "success".to_string(),
-        message: "数据总召已启动".to_string(),
+        message: "Full data upload started".to_string(),
         timestamp: Utc::now().timestamp(),
         msg_id,
         error: None,
@@ -497,16 +521,17 @@ async fn handle_call_alarm(state: Arc<AppState>, payload: Bytes) {
         .send()
         .await
     {
-        Ok(resp) if resp.status().is_success() => {
-            ("success".to_string(), "告警数据请求成功".to_string())
-        },
+        Ok(resp) if resp.status().is_success() => (
+            "success".to_string(),
+            "Alarm data request succeeded".to_string(),
+        ),
         Ok(resp) => {
-            let msg = format!("告警API返回状态码: {}", resp.status());
+            let msg = format!("Alarm API returned status {}", resp.status());
             warn!("call-alarm: {}", msg);
             ("warning".to_string(), msg)
         },
         Err(e) => {
-            let msg = format!("告警API调用失败: {}", e);
+            let msg = format!("Alarm API request failed: {}", e);
             warn!("call-alarm: {}", msg);
             ("fail".to_string(), msg)
         },
@@ -543,14 +568,14 @@ async fn handle_func(state: Arc<AppState>, payload: Bytes) {
         Ok(req) if !req.func.is_empty() && !req.msg_id.is_empty() => req,
         Ok(_) | Err(_) => {
             warn!("Invalid gateway function request");
-            publish_func_reply(&state, "fail", "指令格式错误", fallback_msg_id).await;
+            publish_func_reply(&state, "fail", "Invalid command format", fallback_msg_id).await;
             return;
         },
     };
 
     if req.func != "reboot" {
         warn!(func = %req.func, msg_id = %req.msg_id, "Unsupported gateway function");
-        publish_func_reply(&state, "fail", "指令不支持", req.msg_id).await;
+        publish_func_reply(&state, "fail", "Unsupported command", req.msg_id).await;
         return;
     }
 
@@ -569,15 +594,21 @@ async fn handle_func(state: Arc<AppState>, payload: Bytes) {
     match response {
         Ok(resp) if resp.status().is_success() => {
             info!(msg_id = %req.msg_id, "Host reboot scheduled");
-            publish_func_reply(&state, "success", "指令下发成功", req.msg_id).await;
+            publish_func_reply(
+                &state,
+                "success",
+                "Command dispatched successfully",
+                req.msg_id,
+            )
+            .await;
         },
         Ok(resp) => {
             warn!(status = %resp.status(), msg_id = %req.msg_id, "Host reboot request rejected");
-            publish_func_reply(&state, "fail", "指令下发失败", req.msg_id).await;
+            publish_func_reply(&state, "fail", "Command dispatch failed", req.msg_id).await;
         },
         Err(e) => {
             warn!(error = %e, msg_id = %req.msg_id, "Host reboot request failed");
-            publish_func_reply(&state, "fail", "指令下发失败", req.msg_id).await;
+            publish_func_reply(&state, "fail", "Command dispatch failed", req.msg_id).await;
         },
     }
 }
@@ -775,14 +806,14 @@ mod tests {
         let reply = WriteReply {
             timestamp: 1_762_395_700,
             result: "success".to_string(),
-            message: "单点写入下发成功".to_string(),
+            message: "Single-point write dispatched".to_string(),
             msg_id: "123456".to_string(),
         };
         let value = serde_json::to_value(reply).unwrap();
 
         assert_eq!(value["timestamp"], 1_762_395_700);
         assert_eq!(value["result"], "success");
-        assert_eq!(value["message"], "单点写入下发成功");
+        assert_eq!(value["message"], "Single-point write dispatched");
         assert_eq!(value["msgId"], "123456");
     }
 

@@ -9,14 +9,28 @@ use sqlx::PgPool;
 use tracing::{error, info};
 
 use crate::models::{
-    DataPoint, DataStats, HistoryRecord, QueryRangeParams, SeriesPoint, SeriesResult, fmt_ts,
-    parse_time, source_from_key,
+    CounterReset, DataPoint, DataStats, HistoryRecord, IntervalAggregation, IntervalQuery,
+    QueryRangeParams, SeriesPoint, SeriesResult, SeriesSummary, fmt_ts, parse_time,
+    source_from_key,
 };
 use crate::storage::StorageBackend;
 
 #[cfg(test)]
 #[path = "backend_pg_tests.rs"]
 mod tests;
+
+#[derive(sqlx::FromRow)]
+struct BatchRow {
+    time: DateTime<Utc>,
+    redis_key: String,
+    point_id: String,
+    value: Option<f64>,
+    observed_at: Option<DateTime<Utc>>,
+    truncated: bool,
+    summary: Option<sqlx::types::Json<SeriesSummary>>,
+    #[sqlx(default)]
+    counter_reset: Option<sqlx::types::Json<CounterReset>>,
+}
 
 pub struct PostgresBackend {
     pub pool: PgPool,
@@ -261,7 +275,7 @@ impl StorageBackend for PostgresBackend {
         start_time: DateTime<Utc>,
         end_time: DateTime<Utc>,
         limit_per_series: i64,
-        interval_seconds: Option<i64>,
+        interval: Option<IntervalQuery>,
     ) -> anyhow::Result<Vec<SeriesResult>> {
         if series.is_empty() {
             return Ok(vec![]);
@@ -270,52 +284,54 @@ impl StorageBackend for PostgresBackend {
         let keys: Vec<&str> = series.iter().map(|(k, _)| k.as_str()).collect();
         let pids: Vec<&str> = series.iter().map(|(_, p)| p.as_str()).collect();
 
-        let buckets = interval_seconds
-            .map(|interval| crate::models::interval_bucket_count(start_time, end_time, interval))
+        let buckets = interval
+            .map(|interval| {
+                crate::models::interval_bucket_count(start_time, end_time, interval.seconds)
+            })
             .transpose()?;
-        let sql = if interval_seconds.is_some() {
-            include_str!("interval_query.sql")
-        } else {
-            include_str!("batch_query.sql")
+        let sql = match interval.map(|interval| interval.aggregation) {
+            Some(IntervalAggregation::Max) => include_str!("peak_query.sql"),
+            Some(IntervalAggregation::Last) => include_str!("interval_query.sql"),
+            Some(IntervalAggregation::Counter) => include_str!("counter_query.sql"),
+            None => include_str!("batch_query.sql"),
         };
-        let query = sqlx::query_as::<_, (DateTime<Utc>, String, String, Option<f64>)>(sql)
+        let query = sqlx::query_as::<_, BatchRow>(sql)
             .bind(start_time)
             .bind(end_time)
             .bind(&keys)
             .bind(&pids)
-            .bind(interval_seconds.unwrap_or(limit_per_series));
+            .bind(interval.map_or(limit_per_series, |interval| interval.seconds));
         let query = match buckets {
             Some(count) => query.bind(count),
             None => query,
         };
         let rows = query.fetch_all(&self.pool).await?;
 
-        // Group fetched rows by (redis_key, point_id), preserving the request order.
-        let mut map: std::collections::HashMap<(&str, &str), Vec<SeriesPoint>> =
-            std::collections::HashMap::new();
-        for (time, rk, pid, value) in &rows {
-            map.entry((rk.as_str(), pid.as_str()))
-                .or_default()
-                .push(SeriesPoint {
-                    time: fmt_ts(time),
-                    value: *value,
-                });
+        let mut by_point = std::collections::HashMap::new();
+        for row in &rows {
+            let result = by_point
+                .entry((row.redis_key.as_str(), row.point_id.as_str()))
+                .or_insert_with(|| empty_series(row.redis_key.clone(), row.point_id.clone()));
+            result.data.push(SeriesPoint {
+                time: fmt_ts(&row.time),
+                value: row.value,
+                observed_at: row.observed_at.as_ref().map(fmt_ts),
+                counter_reset: row.counter_reset.as_ref().map(|reset| reset.0.clone()),
+            });
+            result.count = result.data.len();
+            result.truncated |= row.truncated;
+            if let Some(summary) = &row.summary {
+                result.summary = Some(summary.0.clone());
+            }
         }
 
         let results = series
             .iter()
-            .map(|(k, p)| {
-                let data = map
-                    .get(&(k.as_str(), p.as_str()))
+            .map(|key| {
+                by_point
+                    .get(&(key.0.as_str(), key.1.as_str()))
                     .cloned()
-                    .unwrap_or_default();
-                let count = data.len();
-                SeriesResult {
-                    redis_key: k.clone(),
-                    point_id: p.clone(),
-                    count,
-                    data,
-                }
+                    .unwrap_or_else(|| empty_series(key.0.clone(), key.1.clone()))
             })
             .collect();
 
@@ -345,5 +361,16 @@ impl StorageBackend for PostgresBackend {
                 error!("PostgreSQL health check failed: {}", e);
                 false
             })
+    }
+}
+
+fn empty_series(redis_key: String, point_id: String) -> SeriesResult {
+    SeriesResult {
+        redis_key,
+        point_id,
+        count: 0,
+        data: Vec::new(),
+        truncated: false,
+        summary: None,
     }
 }

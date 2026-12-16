@@ -36,6 +36,7 @@ anyhow = { workspace = true }
 
 # Utilities
 chrono = { workspace = true }
+chrono-tz = "0.10"
 futures = { workspace = true }
 dashmap = { workspace = true }
 uuid = { workspace = true }

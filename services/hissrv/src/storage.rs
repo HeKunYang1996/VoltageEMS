@@ -1,7 +1,9 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 
-use crate::models::{DataPoint, DataStats, HistoryRecord, QueryRangeParams, SeriesResult};
+use crate::models::{
+    DataPoint, DataStats, HistoryRecord, IntervalQuery, QueryRangeParams, SeriesResult,
+};
 
 /// Uniform interface for all historical-data storage backends.
 ///
@@ -58,7 +60,7 @@ pub trait StorageBackend: Send + Sync + 'static {
         start_time: DateTime<Utc>,
         end_time: DateTime<Utc>,
         limit_per_series: i64,
-        interval_seconds: Option<i64>,
+        interval: Option<IntervalQuery>,
     ) -> anyhow::Result<Vec<SeriesResult>>;
 
     /// Delete rows older than `older_than_days`. Returns deleted row count.

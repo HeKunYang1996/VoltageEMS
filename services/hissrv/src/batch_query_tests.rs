@@ -81,7 +81,7 @@ fn interval_request_and_response_expose_time_granularity() {
         end_time: request.end_time,
         series: vec![],
         interval_seconds: request.interval_seconds,
-        aggregation: Some("last"),
+        aggregation: Some(crate::models::IntervalAggregation::Last),
     };
     let json = serde_json::to_value(response).unwrap();
     assert_eq!(json["interval_seconds"], 300);

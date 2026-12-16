@@ -154,7 +154,7 @@ async fn health(State(state): State<Arc<AppState>>) -> Json<Value> {
     let mqtt_ok = state.mqtt_connected.load(Ordering::Relaxed);
     Json(json!({
         "success": mqtt_ok,
-        "message": if mqtt_ok { "MQTT 连接正常" } else { "MQTT 未连接" },
+        "message": if mqtt_ok { "MQTT connected" } else { "MQTT not connected" },
         "data": {
             "mqtt_connected": mqtt_ok,
             "product_sn":     state.device.product_sn,

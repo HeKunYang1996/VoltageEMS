@@ -181,7 +181,7 @@ pub async fn restart_services() -> impl IntoResponse {
         status,
         Json(json!({
             "success": all_ok,
-            "message": if all_ok { "服务重启成功" } else { "部分服务重启失败" },
+            "message": if all_ok { "Services restarted successfully" } else { "Some services failed to restart" },
             "data": { "results": results }
         })),
     )

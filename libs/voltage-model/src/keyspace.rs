@@ -177,6 +177,11 @@ impl KeySpaceConfig {
         )
     }
 
+    /// Build the per-point timestamp sidecar for a point value hash.
+    pub fn point_timestamp_key(value_key: &str) -> String {
+        format!("{value_key}:ts")
+    }
+
     /// Build channel timestamp key: comsrv:{channel_id}:{type}:ts
     pub fn channel_ts_key(&self, channel_id: u32, point_type: PointType) -> String {
         format!(
