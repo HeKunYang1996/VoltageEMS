@@ -8,14 +8,14 @@ WITH requested AS (
                FLOOR(EXTRACT(EPOCH FROM (h.time - $1::timestamptz)) / $5::bigint)::bigint,
                $6::bigint - 1
            ) AS bucket,
-           h.value
+           h.value, h.time AS observed_at
     FROM history h
     JOIN requested r USING (redis_key, point_id)
     WHERE h.time >= $1::timestamptz AND h.time <= $2::timestamptz
     ORDER BY h.redis_key, h.point_id, bucket, h.time DESC
 )
 SELECT $1::timestamptz + (b.bucket * $5::bigint) * INTERVAL '1 second' AS time,
-       r.redis_key, r.point_id, s.value, NULL::timestamptz AS observed_at,
+       r.redis_key, r.point_id, s.value, s.observed_at,
        false AS truncated, NULL::jsonb AS summary
 FROM requested r
 CROSS JOIN generate_series(0::bigint, $6::bigint - 1) AS b(bucket)

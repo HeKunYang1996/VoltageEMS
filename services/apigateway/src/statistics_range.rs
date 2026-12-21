@@ -1,4 +1,4 @@
-use chrono::{DateTime, Days, Months, NaiveDate, TimeDelta, TimeZone, Utc};
+use chrono::{DateTime, Datelike, Days, Months, NaiveDate, TimeDelta, TimeZone, Utc};
 use chrono_tz::Tz;
 use serde::Deserialize;
 use utoipa::ToSchema;
@@ -24,6 +24,13 @@ pub(crate) enum Granularity {
     Day,
 }
 
+#[derive(Clone, Copy, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum StorageView {
+    Timeline,
+    Daily,
+}
+
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct StatisticsQuery {
@@ -35,6 +42,8 @@ pub(crate) struct StatisticsQuery {
     end_time: Option<DateTime<Utc>>,
     time_zone: String,
     pub(crate) granularity: Option<Granularity>,
+    pub(crate) instance_id: Option<u32>,
+    pub(crate) view: Option<StorageView>,
     #[serde(default)]
     compare: bool,
 }
@@ -85,6 +94,22 @@ impl Range {
         parts
     }
 
+    pub(crate) fn days(self) -> impl Iterator<Item = Self> {
+        std::iter::successors(
+            (self.start < self.end).then(|| Self {
+                end: self.bucket_end(self.start, 172_800),
+                ..self
+            }),
+            move |part| {
+                (part.end < self.end).then(|| Self {
+                    start: part.end,
+                    end: self.bucket_end(part.end, 172_800),
+                    ..self
+                })
+            },
+        )
+    }
+
     pub(crate) fn bucket_end(self, start: DateTime<Utc>, seconds: i64) -> DateTime<Utc> {
         let end = (start + TimeDelta::seconds(seconds)).min(self.end);
         let date = start.with_timezone(&self.zone).date_naive();
@@ -108,18 +133,39 @@ impl StatisticsQuery {
             .parse()
             .map_err(|_| "time_zone must be an IANA time zone")?;
         let today = now.with_timezone(&zone).date_naive();
-        let (start, planned_end, previous) = match self.period {
+        let (start, planned_end, previous, calendar_month) = match self.period {
             Period::Custom => {
                 let required = "Custom periods require start_time and end_time";
                 let start = self.start_time.ok_or(required)?;
                 let end = self.end_time.ok_or(required)?;
-                (start, end, start.checked_sub_signed(end - start))
+                let local_start = start.with_timezone(&zone).date_naive();
+                let last_month = (local_start.day() == 1
+                    && midnight(zone, local_start) == Some(start))
+                .then(|| {
+                    let next = local_start.checked_add_months(Months::new(1))?;
+                    if midnight(zone, next)? != end {
+                        return None;
+                    }
+                    midnight(zone, local_start.checked_sub_months(Months::new(1))?)
+                })
+                .flatten();
+                (
+                    start,
+                    end,
+                    last_month.or_else(|| start.checked_sub_signed(end - start)),
+                    last_month.is_some(),
+                )
             },
             period => {
                 let (start, end, previous) =
                     calendar_dates(today, period).ok_or("Invalid calendar range")?;
                 let boundary = |date| midnight(zone, date).ok_or("Invalid day boundary");
-                (boundary(start)?, boundary(end)?, Some(boundary(previous)?))
+                (
+                    boundary(start)?,
+                    boundary(end)?,
+                    Some(boundary(previous)?),
+                    matches!(period, Period::Month),
+                )
             },
         };
         if planned_end <= start || planned_end - start > TimeDelta::days(94) {
@@ -136,7 +182,7 @@ impl StatisticsQuery {
             .filter(|_| self.compare && end > start)
             .map(|prev| Range {
                 start: prev,
-                end: if planned_end <= now {
+                end: if calendar_month || planned_end <= now {
                     start
                 } else {
                     start.min(prev + (end - start))
@@ -148,8 +194,6 @@ impl StatisticsQuery {
 }
 
 fn calendar_dates(today: NaiveDate, period: Period) -> Option<(NaiveDate, NaiveDate, NaiveDate)> {
-    use chrono::Datelike;
-
     let (start, end, previous) = match period {
         Period::Today | Period::Yesterday => {
             let start = if matches!(period, Period::Yesterday) {
@@ -232,5 +276,36 @@ mod tests {
         assert_eq!(parts[0].seconds(), 20 * 60);
         assert_eq!(parts[0].end, parts[1].start);
         assert_eq!(previous.unwrap().seconds(), range.seconds());
+    }
+    #[test]
+    fn custom_calendar_month_compares_the_whole_previous_calendar_month() {
+        let query: StatisticsQuery = serde_json::from_value(json!({
+            "period": "custom", "time_zone": "Asia/Shanghai", "compare": true,
+            "start_time": "2026-12-01T00:00:00+08:00",
+            "end_time": "2027-01-01T00:00:00+08:00"
+        }))
+        .unwrap();
+        let (_, previous) = query
+            .ranges(
+                "statistics.indicators",
+                "2026-12-18T12:00:00Z".parse().unwrap(),
+            )
+            .unwrap();
+        let previous = previous.unwrap();
+        assert_eq!(previous.start.to_rfc3339(), "2026-10-31T16:00:00+00:00");
+        assert_eq!(previous.end.to_rfc3339(), "2026-11-30T16:00:00+00:00");
+    }
+
+    #[test]
+    fn storage_daily_windows_keep_a_25_hour_day_in_one_bucket() {
+        let range = Range {
+            start: "2026-11-01T04:00:00Z".parse().unwrap(),
+            end: "2026-11-03T05:00:00Z".parse().unwrap(),
+            zone: chrono_tz::America::New_York,
+        };
+        assert_eq!(
+            range.days().map(|d| d.seconds() / 3600).collect::<Vec<_>>(),
+            [25, 24]
+        );
     }
 }

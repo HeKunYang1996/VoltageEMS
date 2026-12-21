@@ -162,6 +162,43 @@ pub fn normalize_protocol_name(name: &str) -> Cow<'static, str> {
     }
 }
 
+/// Deserialize a u32 that may arrive as either a JSON number or a hex string like "0x351".
+pub(crate) fn deserialize_u32_hex<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<u32, D::Error> {
+    use serde::de::{self, Visitor};
+    use std::fmt;
+
+    struct U32HexVisitor;
+
+    impl<'de> Visitor<'de> for U32HexVisitor {
+        type Value = u32;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(f, "a u32 integer or a hex string like \"0x351\"")
+        }
+
+        fn visit_u64<E: de::Error>(self, v: u64) -> Result<u32, E> {
+            u32::try_from(v).map_err(|_| E::custom(format!("u32 out of range: {v}")))
+        }
+
+        fn visit_i64<E: de::Error>(self, v: i64) -> Result<u32, E> {
+            u32::try_from(v).map_err(|_| E::custom(format!("negative or out-of-range: {v}")))
+        }
+
+        fn visit_str<E: de::Error>(self, s: &str) -> Result<u32, E> {
+            let s = s.trim();
+            if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+                u32::from_str_radix(hex, 16).map_err(E::custom)
+            } else {
+                s.parse::<u32>().map_err(E::custom)
+            }
+        }
+    }
+
+    deserializer.deserialize_any(U32HexVisitor)
+}
+
 /// Parse protocol name string to ProtocolType enum
 /// Returns None if the protocol type is not recognized
 pub fn parse_protocol_type(name: &str) -> Option<ProtocolType> {

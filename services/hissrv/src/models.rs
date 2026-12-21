@@ -107,6 +107,8 @@ pub enum IntervalAggregation {
     Last,
     Max,
     Counter,
+    Profile,
+    SocProfile,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -128,6 +130,22 @@ pub struct SeriesPoint {
     /// caller can tell whether the drop was an expected daily reset.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub counter_reset: Option<CounterReset>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_sample_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile: Option<BucketProfile>,
+}
+
+/// Per-bucket extrema and integrals over adjacent valid samples at most five minutes apart.
+#[derive(Debug, Clone, Deserialize, Serialize, ToSchema)]
+pub struct BucketProfile {
+    pub minimum: Option<f64>,
+    pub minimum_time: Option<String>,
+    pub maximum: Option<f64>,
+    pub maximum_time: Option<String>,
+    pub positive_hours: f64,
+    pub negative_hours: f64,
+    pub covered_seconds: f64,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, ToSchema)]

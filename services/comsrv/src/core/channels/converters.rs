@@ -300,15 +300,30 @@ pub fn parse_byte_order(s: &str) -> ByteOrder {
 #[cfg(all(feature = "can", target_os = "linux"))]
 #[derive(Debug, Clone, serde::Deserialize)]
 struct CanProtocolMapping {
+    #[serde(deserialize_with = "crate::utils::deserialize_u32_hex")]
     can_id: u32,
-    start_bit: u32,
-    bit_length: u32,
+    start_bit: Option<u8>,
+    byte_offset: Option<u8>,
+    bit_position: Option<u8>,
+    bit_length: u8,
     #[serde(default)]
     data_type: CanDataType,
     #[serde(default = "default_scale")]
     scale: f64,
     #[serde(default)]
     offset: f64,
+    raw_max: Option<u32>,
+}
+
+#[cfg(all(feature = "can", target_os = "linux"))]
+impl CanProtocolMapping {
+    fn start_bit(&self) -> Option<u8> {
+        self.start_bit.or_else(|| {
+            let byte_offset = self.byte_offset?;
+            let bit_position = self.bit_position.unwrap_or(0);
+            (byte_offset < 8 && bit_position < 8).then(|| byte_offset * 8 + bit_position)
+        })
+    }
 }
 
 #[cfg(all(feature = "can", target_os = "linux"))]
@@ -334,16 +349,18 @@ fn collect_can_points<P: PointConvertible>(points: &[P]) -> Vec<CanPoint> {
                     e
                 })
                 .ok()?;
+            let start_bit = mapping.start_bit()?;
             Some(CanPoint {
                 point_id: pt.base().point_id,
                 point_type: P::point_type(),
                 can_id: mapping.can_id,
-                byte_offset: (mapping.start_bit / 8) as u8,
-                bit_position: (mapping.start_bit % 8) as u8,
-                bit_length: mapping.bit_length as u8,
+                byte_offset: start_bit / 8,
+                bit_position: start_bit % 8,
+                bit_length: mapping.bit_length,
                 data_type: mapping.data_type,
                 scale: mapping.scale,
                 offset: mapping.offset,
+                raw_max: mapping.raw_max,
             })
         })
         .collect()
@@ -374,7 +391,9 @@ pub fn convert_can_to_point_configs(runtime_config: &RuntimeChannelConfig) -> Ve
         let mapping: CanProtocolMapping = serde_json::from_str(json_str).ok()?;
         Some(ProtocolAddress::Generic(format!(
             "can_id:0x{:X},start_bit:{},len:{}",
-            mapping.can_id, mapping.start_bit, mapping.bit_length
+            mapping.can_id,
+            mapping.start_bit()?,
+            mapping.bit_length
         )))
     })
 }
@@ -582,6 +601,27 @@ mod tests {
             assert_eq!(addr.bit_position, Some(5));
         } else {
             panic!("Expected ModbusAddress");
+        }
+    }
+
+    #[test]
+    #[cfg(all(feature = "can", target_os = "linux"))]
+    fn converts_extended_can_point_with_raw_limit() {
+        let mut config = create_test_runtime_config();
+        for mapping in [
+            r#"{"can_id":217056256,"start_bit":24,"bit_length":16,"data_type":"uint16","scale":0.125,"raw_max":64255}"#,
+            r#"{"can_id":"0x0CF00400","byte_offset":3,"bit_length":16,"data_type":"uint16","scale":0.125,"raw_max":64255}"#,
+        ] {
+            config.telemetry_points[0].base.protocol_mappings = Some(mapping.to_owned());
+            let points = convert_to_can_point_configs(&config);
+            assert_eq!(points.len(), 1);
+            assert_eq!(points[0].can_id, 0x0CF00400);
+            assert_eq!(points[0].byte_offset, 3);
+            assert_eq!(points[0].bit_position, 0);
+            assert_eq!(points[0].bit_length, 16);
+            assert_eq!(points[0].scale, 0.125);
+            assert_eq!(points[0].raw_max, Some(0xFAFF));
+            assert_eq!(convert_can_to_point_configs(&config).len(), 1);
         }
     }
 

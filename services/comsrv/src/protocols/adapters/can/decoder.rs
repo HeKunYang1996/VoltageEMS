@@ -8,6 +8,7 @@ use crate::protocols::core::data::{DataBatch, DataPoint, Value};
 use crate::protocols::core::error::{GatewayError, Result};
 
 use std::collections::HashMap;
+use std::time::Duration;
 use voltage_model::PointType;
 
 /// Point mapping manager
@@ -30,21 +31,25 @@ impl PointManager {
             .insert((point.point_type, point.point_id), point);
     }
 
-    /// Get all typed point IDs for cache initialization.
-    pub fn point_ids(&self) -> impl Iterator<Item = (PointType, u32)> + '_ {
-        self.points.keys().copied()
+    pub fn can_ids(&self) -> impl Iterator<Item = u32> + '_ {
+        self.points.values().map(|point| point.can_id)
     }
 
     /// Decode available CAN frames, retaining each point's configured type.
-    pub fn apply_mappings(&self, frame_cache: &super::config::CanFrameCache) -> DataBatch {
+    pub fn apply_mappings(
+        &self,
+        frame_cache: &super::config::CanFrameCache,
+        frame_timeout: Option<Duration>,
+    ) -> DataBatch {
         let mut batch = DataBatch::with_capacity(self.points.len());
 
         for (&(point_type, point_id), point) in &self.points {
-            if let Some(frame_data) = frame_cache.get(point.can_id) {
+            if let Some(frame_data) = frame_cache.get(point.can_id, frame_timeout) {
                 match decode_point(point, frame_data) {
-                    Ok(value) => {
+                    Ok(Some(value)) => {
                         batch.add(DataPoint::new(point_id, point_type, value));
                     },
+                    Ok(None) => (),
                     Err(_e) => {
                         #[cfg(feature = "tracing-support")]
                         tracing::warn!(?point_type, point_id, "Failed to decode CAN point: {_e}");
@@ -182,7 +187,7 @@ fn extract_field(
 }
 
 /// Decode a CAN point
-fn decode_point(point: &CanPoint, frame_data: &[u8]) -> Result<Value> {
+fn decode_point(point: &CanPoint, frame_data: &[u8]) -> Result<Option<Value>> {
     // Extract raw bytes (stack-allocated)
     let field = extract_field(
         frame_data,
@@ -261,6 +266,12 @@ fn decode_point(point: &CanPoint, frame_data: &[u8]) -> Result<Value> {
         },
     };
 
+    if let (Some(max), Value::Integer(raw)) = (point.raw_max, &raw_value)
+        && *raw > i64::from(max)
+    {
+        return Ok(None);
+    }
+
     // Apply scale and offset for numeric values
     let final_value = match raw_value {
         Value::Integer(i) if point.scale != 1.0 || point.offset != 0.0 => {
@@ -270,7 +281,7 @@ fn decode_point(point: &CanPoint, frame_data: &[u8]) -> Result<Value> {
         other => other,
     };
 
-    Ok(final_value)
+    Ok(Some(final_value))
 }
 
 // NOTE: Tests for CAN decoder have been moved to the cross-platform module

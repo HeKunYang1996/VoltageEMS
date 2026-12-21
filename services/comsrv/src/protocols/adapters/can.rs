@@ -1,6 +1,6 @@
-//! CAN Protocol Implementation (LYNK Protocol)
+//! Mapped classic CAN support over SocketCAN.
 //!
-//! Implements CAN bus communication for Discover LYNK Serial CAN interface.
+//! Receives standard and extended data frames, including LYNK and single-frame J1939 broadcasts.
 
 mod client;
 mod config;

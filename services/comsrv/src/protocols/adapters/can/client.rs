@@ -1,21 +1,21 @@
 //! CAN Protocol Client Implementation
 //!
-//! Implements the protocol layer's Protocol traits for LYNK CAN communication.
+//! Receives mapped classic CAN data frames over SocketCAN.
 
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::time::Duration;
 
-use arc_swap::ArcSwapOption;
-use socketcan::{CanSocket, EmbeddedFrame, Frame, Socket};
+use arc_swap::{ArcSwap, ArcSwapOption};
+use socketcan::id::{CAN_EFF_FLAG, CAN_EFF_MASK, CAN_RTR_FLAG, CAN_SFF_MASK};
+use socketcan::{CanFilter, CanFrame, CanSocket, EmbeddedFrame, Frame, Socket, SocketOptions};
 use tokio::sync::RwLock;
 use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
-use voltage_model::PointType;
 
 use crate::protocols::core::data::DataBatch;
 use crate::protocols::core::error::{GatewayError, Result};
-use crate::protocols::core::slot::SlotStore;
 
 use async_trait::async_trait;
 
@@ -26,7 +26,7 @@ use crate::protocols::core::traits::{
 };
 use crate::protocols::gateway::ChannelRuntime;
 
-use super::config::{CanConfig, CanFrameCache, LynkCanId};
+use super::config::{CanConfig, CanFrameCache};
 use super::decoder::PointManager;
 
 // ============================================================================
@@ -35,8 +35,7 @@ use super::decoder::PointManager;
 
 /// CAN protocol client.
 ///
-/// Implements event-driven communication over CAN bus using the LYNK protocol.
-/// Uses CSV configuration for flexible point mapping.
+/// Receives standard or extended data frames according to the channel's point mappings.
 pub struct CanClient {
     /// Channel unique identifier.
     channel_id: u32,
@@ -67,8 +66,8 @@ pub struct CanClient {
     // Point manager
     point_manager: Arc<PointManager>,
 
-    // Each point type has its own lock-free value cache.
-    slot_stores: Arc<HashMap<PointType, SlotStore>>,
+    // The latest decoded batch feeds both event subscribers and channel polling.
+    snapshot: Arc<ArcSwap<DataBatch>>,
 }
 
 impl CanClient {
@@ -93,7 +92,7 @@ impl CanClient {
             event_handler: None,
             frame_cache: Arc::new(RwLock::new(CanFrameCache::new())),
             point_manager: Arc::new(point_manager),
-            slot_stores: Arc::new(HashMap::new()),
+            snapshot: Arc::new(ArcSwap::from_pointee(DataBatch::new())),
         }
     }
 
@@ -102,6 +101,13 @@ impl CanClient {
     pub fn add_points(&mut self, points: Vec<super::config::CanPoint>) -> Result<()> {
         #[cfg(feature = "tracing-support")]
         tracing::info!("Adding {} CAN points to client", points.len());
+
+        if let Some(point) = points.iter().find(|point| point.can_id > CAN_EFF_MASK) {
+            return Err(GatewayError::Config(format!(
+                "CAN point {} has an invalid frame ID: {:#X}",
+                point.point_id, point.can_id
+            )));
+        }
 
         let point_manager = Arc::get_mut(&mut self.point_manager)
             .ok_or_else(|| GatewayError::Config("PointManager has multiple owners".into()))?;
@@ -126,175 +132,58 @@ impl CanClient {
         Ok(())
     }
 
-    /// Start the CAN frame receive task.
-    fn start_receive_task(&mut self) -> Result<()> {
-        let can_interface = self.config.can_interface.clone();
+    /// Start the CAN frame receive task with the configured socket.
+    fn start_receive_task(&mut self, socket: CanSocket, accepted_ids: HashSet<u32>) {
+        // Bound the drain so even a busy bus yields to other Tokio tasks each tick.
+        const MAX_FRAMES_PER_TICK: usize = 64;
+
         let is_connected = Arc::clone(&self.is_connected);
         let frame_cache = Arc::clone(&self.frame_cache);
         let error_count = Arc::clone(&self.error_count);
         let last_error = Arc::clone(&self.last_error);
         let rx_poll_interval = self.config.rx_poll_interval_ms;
 
-        let handle = tokio::spawn(async move {
-            #[cfg(feature = "tracing-support")]
-            tracing::info!("Starting CAN socket open on interface: {}", can_interface);
-
-            let socket = match CanSocket::open(&can_interface) {
-                Ok(s) => {
-                    #[cfg(feature = "tracing-support")]
-                    tracing::info!("CAN socket opened successfully on {}", can_interface);
-                    s
-                },
-                Err(e) => {
-                    #[cfg(feature = "tracing-support")]
-                    tracing::error!("Failed to open CAN socket on {}: {}", can_interface, e);
-
-                    last_error.store(Some(Arc::new(format!("Failed to open CAN socket: {}", e))));
-                    error_count.fetch_add(1, Ordering::Relaxed);
-                    return;
-                },
-            };
-
-            // Set non-blocking mode
-            if let Err(e) = socket.set_nonblocking(true) {
-                #[cfg(feature = "tracing-support")]
-                tracing::error!("Failed to set non-blocking mode: {}", e);
-
-                last_error.store(Some(Arc::new(format!(
-                    "Failed to set non-blocking mode: {}",
-                    e
-                ))));
-                error_count.fetch_add(1, Ordering::Relaxed);
-                return;
-            }
-
-            #[cfg(feature = "tracing-support")]
-            tracing::info!("CAN socket configured successfully, starting receive loop");
-
-            #[cfg(feature = "tracing-support")]
-            tracing::info!(
-                "CAN receive task started on {} (rx_poll_interval={}ms)",
-                can_interface,
-                rx_poll_interval
-            );
-
-            #[cfg(feature = "tracing-support")]
-            tracing::info!("Creating interval with {}ms period...", rx_poll_interval);
-
-            let mut interval =
-                tokio::time::interval(tokio::time::Duration::from_millis(rx_poll_interval));
-
-            #[cfg(feature = "tracing-support")]
-            tracing::info!("Interval created, starting receive loop");
-
-            #[cfg(feature = "tracing-support")]
-            let mut poll_count = 0u64;
+        self.receive_handle = Some(tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_millis(rx_poll_interval));
             loop {
-                #[cfg(feature = "tracing-support")]
-                {
-                    poll_count += 1;
-                    if poll_count == 1 {
-                        tracing::info!("First tick - waiting for interval...");
-                    }
-                }
-
                 interval.tick().await;
-
-                #[cfg(feature = "tracing-support")]
-                {
-                    if poll_count == 1 {
-                        tracing::info!("First tick completed! Loop is working.");
-                    }
-                    if poll_count.is_multiple_of(20) {
-                        tracing::debug!(
-                            "CAN receive loop: {} polls, checking for frames...",
-                            poll_count
-                        );
-                    }
-                }
-
                 if !is_connected.load(Ordering::SeqCst) {
-                    #[cfg(feature = "tracing-support")]
-                    tracing::info!("CAN receive loop stopping (disconnected)");
                     break;
                 }
 
-                // Try to read a CAN frame
-                match socket.read_frame() {
-                    Ok(frame) => {
-                        // Use socketcan Frame trait's raw_id() method
-                        let can_id = frame.raw_id();
-
-                        #[cfg(feature = "tracing-support")]
-                        tracing::info!(
-                            "Raw CAN frame received: ID=0x{:03X} ({}), checking if LYNK...",
-                            can_id,
-                            can_id
-                        );
-
-                        // Check if this is a LYNK protocol frame
-                        if LynkCanId::is_lynk_id(can_id) {
-                            let data = frame.data();
-
-                            #[cfg(feature = "tracing-support")]
-                            tracing::info!(
-                                "Received LYNK CAN frame: ID=0x{:03X}, Data={:02X?}",
-                                can_id,
-                                data
-                            );
-
-                            // Update cache with slice reference (no heap allocation)
-                            frame_cache.write().await.update(can_id, data);
-                        } else {
-                            #[cfg(feature = "tracing-support")]
-                            tracing::warn!("Ignoring non-LYNK CAN frame: ID=0x{:03X}", can_id);
-                        }
-                    },
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                        // No data available, continue polling
-                        // This is normal in non-blocking mode
-                        continue;
-                    },
-                    Err(e) => {
-                        #[cfg(feature = "tracing-support")]
-                        tracing::error!("CAN read error: {:?}", e);
-
-                        last_error.store(Some(Arc::new(format!("CAN read error: {}", e))));
-                        error_count.fetch_add(1, Ordering::Relaxed);
-                        tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
-                    },
+                for _ in 0..MAX_FRAMES_PER_TICK {
+                    match socket.read_frame() {
+                        Ok(CanFrame::Data(frame)) if accepted_ids.contains(&frame.id_word()) => {
+                            frame_cache
+                                .write()
+                                .await
+                                .update(frame.raw_id(), frame.data());
+                        },
+                        Ok(_) => (),
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                        Err(e) => {
+                            last_error.store(Some(Arc::new(format!("CAN read error: {e}"))));
+                            error_count.fetch_add(1, Ordering::Relaxed);
+                            tokio::time::sleep(Duration::from_millis(100)).await;
+                            break;
+                        },
+                    }
                 }
             }
-
-            #[cfg(feature = "tracing-support")]
-            tracing::info!("CAN receive task stopped");
-        });
-
-        self.receive_handle = Some(handle);
-        Ok(())
+        }));
     }
 
     /// Start the data reading task.
     fn start_read_task(&mut self) {
-        let mut ids_by_type = HashMap::<PointType, Vec<u32>>::new();
-        for (point_type, point_id) in self.point_manager.point_ids() {
-            ids_by_type.entry(point_type).or_default().push(point_id);
-        }
-        self.slot_stores = Arc::new(
-            ids_by_type
-                .into_iter()
-                .map(|(point_type, ids)| (point_type, SlotStore::from_points(&ids, point_type)))
-                .collect(),
-        );
-
         let is_connected = Arc::clone(&self.is_connected);
         let frame_cache = Arc::clone(&self.frame_cache);
         let point_manager = Arc::clone(&self.point_manager);
-        let slot_stores = Arc::clone(&self.slot_stores);
+        let snapshot = Arc::clone(&self.snapshot);
         let read_count = Arc::clone(&self.read_count);
         let event_tx = self.event_tx.clone();
         let event_handler = self.event_handler.clone();
         let read_interval = self.config.data_read_interval_ms;
+        let frame_timeout = self.config.frame_timeout_ms.map(Duration::from_millis);
 
         let handle = tokio::spawn(async move {
             #[cfg(feature = "tracing-support")]
@@ -328,28 +217,17 @@ impl CanClient {
                         }
                     }
 
-                    point_manager.apply_mappings(&cache)
+                    point_manager.apply_mappings(&cache, frame_timeout)
                     // cache (RwLockReadGuard) is dropped here
                 };
 
+                let batch = Arc::new(batch);
+                snapshot.store(Arc::clone(&batch));
                 if batch.is_empty() {
-                    #[cfg(feature = "tracing-support")]
-                    tracing::warn!("No points decoded from frame cache");
                     continue;
                 }
 
-                for point in &batch {
-                    if let Some(store) = slot_stores.get(&point.point_type) {
-                        store.update(point.id, point.value.clone(), point.quality);
-                    }
-                }
-
                 read_count.fetch_add(1, Ordering::Relaxed);
-
-                #[cfg(feature = "tracing-support")]
-                tracing::info!("Sending CAN data batch with {} points", batch.len());
-
-                let batch = Arc::new(batch);
                 let _ = event_tx.send(DataEvent::DataUpdate(Arc::clone(&batch)));
 
                 if let Some(ref handler) = event_handler {
@@ -387,7 +265,7 @@ impl ProtocolCapabilities for CanClient {
     }
 
     fn version(&self) -> &'static str {
-        "LYNK Protocol"
+        "Classic CAN"
     }
 }
 
@@ -409,36 +287,59 @@ impl Protocol for CanClient {
                 "bitrate": self.config.bitrate,
                 "connect_timeout_ms": self.config.connect_timeout_ms,
                 "retry_interval_ms": self.config.retry_interval_ms,
+                "frame_timeout_ms": self.config.frame_timeout_ms,
             }),
         })
     }
 }
 
+/// Match the full identifier, exclude remote requests, and distinguish IDE formats.
+fn data_frame_filter(can_id: u32) -> CanFilter {
+    let (id, mask) = if can_id <= CAN_SFF_MASK {
+        (can_id, CAN_SFF_MASK)
+    } else {
+        (can_id | CAN_EFF_FLAG, CAN_EFF_MASK)
+    };
+    CanFilter::new(id, mask | CAN_EFF_FLAG | CAN_RTR_FLAG)
+}
+
 impl ProtocolClient for CanClient {
     async fn connect(&mut self) -> Result<()> {
-        self.connection_state
-            .store(ConnectionState::Connecting.into(), Ordering::Release);
+        if self.is_connected.load(Ordering::SeqCst) {
+            return Ok(());
+        }
 
-        // Verify CAN interface exists
-        let _socket = CanSocket::open(&self.config.can_interface).map_err(|e| {
-            GatewayError::Connection(format!(
-                "Failed to open CAN interface {}: {}",
-                self.config.can_interface, e
-            ))
-        })?;
+        let filters: HashSet<_> = self
+            .point_manager
+            .can_ids()
+            .map(data_frame_filter)
+            .collect();
+        let filters: Vec<_> = filters.into_iter().collect();
+        let socket = CanSocket::open(&self.config.can_interface)
+            .and_then(|socket| {
+                socket.set_nonblocking(true)?;
+                socket.set_filters(&filters)?;
+                Ok(socket)
+            })
+            .map_err(|e| {
+                GatewayError::Connection(format!(
+                    "Failed to configure CAN socket on {}: {e}",
+                    self.config.can_interface
+                ))
+            })?;
+        // Also check the ID in userspace. Frames queued before set_filters can still be read.
+        let accepted_ids = filters
+            .iter()
+            .map(|filter| filter.as_ref().can_id)
+            .collect();
 
-        #[cfg(feature = "tracing-support")]
-        tracing::info!(
-            "CAN interface {} opened successfully",
-            self.config.can_interface
-        );
-
+        self.frame_cache = Arc::new(RwLock::new(CanFrameCache::new()));
+        self.snapshot = Arc::new(ArcSwap::from_pointee(DataBatch::new()));
         self.is_connected.store(true, Ordering::SeqCst);
         self.connection_state
             .store(ConnectionState::Connected.into(), Ordering::Release);
 
-        // Start receive and read tasks
-        self.start_receive_task()?;
+        self.start_receive_task(socket, accepted_ids);
         self.start_read_task();
 
         Ok(())
@@ -467,11 +368,7 @@ impl ProtocolClient for CanClient {
     }
 
     async fn poll_once(&mut self) -> PollResult {
-        let mut batch = DataBatch::new();
-        for store in self.slot_stores.values() {
-            batch.merge(store.export_all());
-        }
-        PollResult::success(batch)
+        PollResult::success(self.snapshot.load().as_ref().clone())
     }
 
     async fn write_control(&mut self, _commands: &[ControlCommand]) -> Result<WriteResult> {
@@ -530,7 +427,7 @@ impl HasMetadata for CanClient {
         DriverMetadata {
             name: "can",
             display_name: "CAN Bus",
-            description: "Controller Area Network (CAN) bus protocol for industrial and automotive applications.",
+            description: "Read mapped standard and extended CAN data frames via SocketCAN.",
             is_recommended: true,
             example_config: serde_json::json!({
                 "device": "can0",
@@ -582,6 +479,13 @@ impl HasMetadata for CanClient {
                     "Interval for polling received CAN frames",
                     ParameterType::Integer,
                     serde_json::json!(50),
+                ),
+                ParameterMetadata::optional(
+                    "frame_timeout_ms",
+                    "Frame Age Limit (ms)",
+                    "Stop publishing a point when its CAN frame reaches this age.",
+                    ParameterType::Integer,
+                    serde_json::Value::Null,
                 ),
             ],
         }
@@ -657,6 +561,61 @@ impl ChannelRuntime for CanClient {
 mod tests {
     use super::super::config::{CanDataType, CanPoint};
     use super::*;
+    use voltage_model::PointType;
+
+    #[test]
+    fn filters_match_standard_and_extended_data_frames() {
+        let matches = |filter: CanFilter, id_word| {
+            let filter = filter.as_ref();
+            id_word & filter.can_mask == filter.can_id & filter.can_mask
+        };
+        let battery = data_frame_filter(0x355);
+        assert!(matches(battery, 0x355));
+        assert!(!matches(battery, CAN_EFF_FLAG | 0x355));
+        assert!(!matches(battery, CAN_RTR_FLAG | 0x355));
+
+        let engine = data_frame_filter(0x0CF00400);
+        assert!(matches(engine, CAN_EFF_FLAG | 0x0CF00400));
+        assert!(!matches(engine, CAN_EFF_FLAG | 0x0CF00401));
+        assert!(!matches(engine, CAN_EFF_FLAG | CAN_RTR_FLAG | 0x0CF00400));
+    }
+
+    #[test]
+    fn j1939_mapping_ignores_invalid_or_expired_samples() {
+        let can_id = 0x0CF00400;
+        let mut points = PointManager::new();
+        points.add_point(CanPoint {
+            point_id: 1,
+            point_type: PointType::Telemetry,
+            can_id,
+            byte_offset: 3,
+            bit_position: 0,
+            bit_length: 16,
+            data_type: CanDataType::UInt16,
+            scale: 0.125,
+            offset: 0.0,
+            raw_max: Some(0xFAFF),
+        });
+
+        let mut frames = CanFrameCache::new();
+        frames.update(can_id + 1, &[0xFF, 0xFF, 0xFF, 0x40, 0x38]);
+        assert!(points.apply_mappings(&frames, None).is_empty());
+
+        frames.update(can_id, &[0xFF, 0xFF, 0xFF, 0x40, 0x38]);
+        let batch = points.apply_mappings(&frames, None);
+        assert_eq!(
+            batch.iter().next().and_then(|p| p.value.as_f64()),
+            Some(1800.0)
+        );
+        assert!(
+            points
+                .apply_mappings(&frames, Some(Duration::ZERO))
+                .is_empty()
+        );
+
+        frames.update(can_id, &[0xFF; 8]);
+        assert!(points.apply_mappings(&frames, None).is_empty());
+    }
 
     #[tokio::test]
     async fn same_id_telemetry_and_signal_keep_their_types() -> anyhow::Result<()> {
@@ -672,6 +631,7 @@ mod tests {
                 data_type: CanDataType::UInt16,
                 scale: 1.0,
                 offset: 0.0,
+                raw_max: None,
             },
             CanPoint {
                 point_id: 7,
@@ -683,6 +643,7 @@ mod tests {
                 data_type: CanDataType::UInt8,
                 scale: 1.0,
                 offset: 0.0,
+                raw_max: None,
             },
         ])?;
         {

@@ -32,6 +32,8 @@ pub struct AlertRank {
     pub name: String,
     pub total: i64,
     pub critical: i64,
+    pub is_deleted: Option<bool>,
+    pub device_version: String,
 }
 
 #[derive(sqlx::FromRow)]
@@ -41,12 +43,30 @@ struct OverviewRow {
     level: Option<i64>,
     total: i64,
     extra: i64,
+    is_deleted: Option<bool>,
+    device_version: Option<String>,
+}
+
+async fn has_instance_registry(pool: &SqlitePool) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('instances') WHERE name = 'created_at')",
+    )
+    .fetch_one(pool)
+    .await?)
 }
 
 pub async fn alert_overview(pool: &SqlitePool, start: i64, end: i64) -> Result<AlertOverview> {
-    let rows = sqlx::query_as::<_, OverviewRow>(include_str!("alert_overview.sql"))
+    let registry_available = has_instance_registry(pool).await?;
+    let inventory = if registry_available {
+        "SELECT instance_id, created_at FROM instances"
+    } else {
+        "SELECT NULL AS instance_id, NULL AS created_at WHERE 0"
+    };
+    let sql = include_str!("alert_overview.sql").replace("__inventory_query__", inventory);
+    let rows = sqlx::query_as::<_, OverviewRow>(&sql)
         .bind(start)
         .bind(end)
+        .bind(registry_available)
         .fetch_all(pool)
         .await?;
     let mut result = AlertOverview {
@@ -62,6 +82,8 @@ pub async fn alert_overview(pool: &SqlitePool, start: i64, end: i64) -> Result<A
                 name: row.name.unwrap_or_else(|| "Unnamed device".to_owned()),
                 total: row.total,
                 critical: row.extra,
+                is_deleted: row.is_deleted,
+                device_version: row.device_version.unwrap_or_else(|| "legacy".to_owned()),
             });
         } else {
             match row.level {
@@ -723,6 +745,7 @@ pub async fn insert_alert(pool: &SqlitePool, rule: &AlertRule, current_value: f6
         names.device_name_ref(),
         names.point_name_ref(),
         names.unit_ref(),
+        names.instance_created_at.as_deref(),
     );
 
     let id = sqlx::query_scalar::<_, i64>(
@@ -896,7 +919,11 @@ async fn resolve_alerts_by_rule_id_tx(
 // AlertEvent queries
 // ============================================================================
 
-fn event_query<'q>(select: &'static str, params: &'q EventQueryParams) -> QueryBuilder<'q, Sqlite> {
+fn event_query<'q>(
+    select: &'static str,
+    params: &'q EventQueryParams,
+    registry_available: bool,
+) -> QueryBuilder<'q, Sqlite> {
     let mut query = QueryBuilder::new(select);
     query.push(" FROM alert_event WHERE 1 = 1");
     if let Some(keyword) = &params.keyword {
@@ -931,6 +958,22 @@ fn event_query<'q>(select: &'static str, params: &'q EventQueryParams) -> QueryB
     if let Some(end_time) = params.end_time {
         query.push(" AND triggered_at <= ").push_bind(end_time);
     }
+    if let Some(end_time) = params.end_time_exclusive {
+        query.push(" AND triggered_at < ").push_bind(end_time);
+    }
+    if let Some(version) = &params.device_version {
+        // Use the same lifetime selection as Overview. Legacy alerts are tied
+        // to the current incarnation only when their trigger falls within it.
+        query.push(r#" AND service_type = 'inst' AND COALESCE(
+            CASE WHEN json_valid(rule_snapshot) THEN json_extract(rule_snapshot, '$.instance_created_at') END, "#);
+        if registry_available {
+            query.push(
+                "(SELECT created_at FROM instances WHERE instance_id = alert_event.channel_id
+                AND unixepoch(created_at) <= alert_event.triggered_at), ",
+            );
+        }
+        query.push("'legacy') = ").push_bind(version);
+    }
     query
 }
 
@@ -942,14 +985,15 @@ pub async fn list_events(
 ) -> Result<PagedData<AlertEvent>> {
     let (limit, offset, page, page_size) =
         resolve_pagination(params.page, params.page_size, params.skip, params.limit);
+    let registry_available = params.device_version.is_some() && has_instance_registry(pool).await?;
     let mut tx = pool.begin().await?;
-    let total = event_query("SELECT COUNT(*)", params)
+    let total = event_query("SELECT COUNT(*)", params, registry_available)
         .build_query_scalar()
         .fetch_one(&mut *tx)
         .await
         .context("count events")?;
 
-    let list = event_query("SELECT *", params)
+    let list = event_query("SELECT *", params, registry_available)
         .push(EVENT_ORDER)
         .push(" LIMIT ")
         .push_bind(limit)
@@ -973,7 +1017,8 @@ pub async fn get_all_events_for_export(
     pool: &SqlitePool,
     params: &EventQueryParams,
 ) -> Result<Vec<AlertEvent>> {
-    event_query("SELECT *", params)
+    let registry_available = params.device_version.is_some() && has_instance_registry(pool).await?;
+    event_query("SELECT *", params, registry_available)
         .push(EVENT_ORDER)
         .build_query_as()
         .fetch_all(pool)

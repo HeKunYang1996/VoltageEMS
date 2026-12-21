@@ -582,7 +582,13 @@ impl<R: Rtdb + 'static> ChannelManager<R> {
                 "can0"
             });
 
-        let mut protocol = create_can_channel(channel_id, can_interface, can_point_configs)?;
+        let frame_timeout_ms = params.get("frame_timeout_ms").and_then(|v| v.as_u64());
+        let mut protocol = create_can_channel(
+            channel_id,
+            can_interface,
+            frame_timeout_ms,
+            can_point_configs,
+        )?;
 
         let log_handler = Self::configure_channel_logging(
             &mut protocol,

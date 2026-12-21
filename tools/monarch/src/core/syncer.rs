@@ -85,9 +85,27 @@ fn normalize_protocol_mapping(
             normalized
         },
         "can" => {
+            // Exported rows may leave these columns empty when another point uses them.
+            for field in ["start_bit", "byte_offset", "bit_position", "raw_max"] {
+                if mapping
+                    .get(field)
+                    .is_some_and(|value| value.trim().is_empty())
+                {
+                    mapping.remove(field);
+                }
+            }
             let mut normalized = convert_fields(
                 mapping,
-                &["can_id", "start_bit", "bit_length", "scale", "offset"],
+                &[
+                    "can_id",
+                    "start_bit",
+                    "byte_offset",
+                    "bit_position",
+                    "bit_length",
+                    "scale",
+                    "offset",
+                    "raw_max",
+                ],
             );
             normalized
                 .entry("signed".to_string())
@@ -1436,6 +1454,27 @@ impl ConfigSyncer {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn normalizes_optional_can_mapping_fields() {
+        let mapping = HashMap::from([
+            ("can_id".to_string(), "217056256".to_string()),
+            ("byte_offset".to_string(), "3".to_string()),
+            ("start_bit".to_string(), "".to_string()),
+            ("raw_max".to_string(), "64255".to_string()),
+        ]);
+        let normalized = normalize_protocol_mapping("can", mapping);
+        assert_eq!(normalized["can_id"].as_u64(), Some(0x0CF00400));
+        assert_eq!(normalized["byte_offset"].as_u64(), Some(3));
+        assert_eq!(normalized["raw_max"].as_u64(), Some(0xFAFF));
+        assert!(!normalized.contains_key("start_bit"));
+
+        let normalized = normalize_protocol_mapping(
+            "can",
+            HashMap::from([("raw_max".to_string(), "".to_string())]),
+        );
+        assert!(!normalized.contains_key("raw_max"));
+    }
 
     /// Create test environment with in-memory SQLite and temp directory
     #[allow(dead_code)] // May be used by future tests

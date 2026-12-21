@@ -9,7 +9,8 @@ WITH requested AS (
 )
 SELECT b.start_time AS time, r.redis_key, r.point_id,
        CASE WHEN a.valid AND a.drops = 0 THEN last_sample.value - first_sample.value END AS value,
-       NULL::timestamptz AS observed_at, false AS truncated, NULL::jsonb AS summary,
+       last_sample.time AS observed_at, first_sample.time AS first_sample_at,
+       false AS truncated, NULL::jsonb AS summary,
        CASE WHEN a.valid AND a.drops = 1 THEN jsonb_build_object(
            'time', a.reset_time, 'value', last_sample.value,
            'increase_before', a.increase_before
@@ -24,7 +25,7 @@ LEFT JOIN LATERAL (
     LIMIT 1
 ) first_sample ON true
 LEFT JOIN LATERAL (
-    SELECT h.value
+    SELECT h.value, h.time
     FROM history h
     WHERE h.redis_key = r.redis_key AND h.point_id = r.point_id
       AND h.time > b.start_time AND h.time <= b.end_time

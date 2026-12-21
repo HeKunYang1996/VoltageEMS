@@ -9,8 +9,8 @@ use sqlx::PgPool;
 use tracing::{error, info};
 
 use crate::models::{
-    CounterReset, DataPoint, DataStats, HistoryRecord, IntervalAggregation, IntervalQuery,
-    QueryRangeParams, SeriesPoint, SeriesResult, SeriesSummary, fmt_ts, parse_time,
+    BucketProfile, CounterReset, DataPoint, DataStats, HistoryRecord, IntervalAggregation,
+    IntervalQuery, QueryRangeParams, SeriesPoint, SeriesResult, SeriesSummary, fmt_ts, parse_time,
     source_from_key,
 };
 use crate::storage::StorageBackend;
@@ -30,6 +30,10 @@ struct BatchRow {
     summary: Option<sqlx::types::Json<SeriesSummary>>,
     #[sqlx(default)]
     counter_reset: Option<sqlx::types::Json<CounterReset>>,
+    #[sqlx(default)]
+    first_sample_at: Option<DateTime<Utc>>,
+    #[sqlx(default)]
+    profile: Option<sqlx::types::Json<BucketProfile>>,
 }
 
 pub struct PostgresBackend {
@@ -293,6 +297,9 @@ impl StorageBackend for PostgresBackend {
             Some(IntervalAggregation::Max) => include_str!("peak_query.sql"),
             Some(IntervalAggregation::Last) => include_str!("interval_query.sql"),
             Some(IntervalAggregation::Counter) => include_str!("counter_query.sql"),
+            Some(IntervalAggregation::Profile | IntervalAggregation::SocProfile) => {
+                include_str!("profile_query.sql")
+            },
             None => include_str!("batch_query.sql"),
         };
         let query = sqlx::query_as::<_, BatchRow>(sql)
@@ -304,6 +311,11 @@ impl StorageBackend for PostgresBackend {
         let query = match buckets {
             Some(count) => query.bind(count),
             None => query,
+        };
+        let query = match interval.map(|i| i.aggregation) {
+            Some(IntervalAggregation::Profile) => query.bind(false),
+            Some(IntervalAggregation::SocProfile) => query.bind(true),
+            _ => query,
         };
         let rows = query.fetch_all(&self.pool).await?;
 
@@ -317,6 +329,8 @@ impl StorageBackend for PostgresBackend {
                 value: row.value,
                 observed_at: row.observed_at.as_ref().map(fmt_ts),
                 counter_reset: row.counter_reset.as_ref().map(|reset| reset.0.clone()),
+                first_sample_at: row.first_sample_at.as_ref().map(fmt_ts),
+                profile: row.profile.as_ref().map(|profile| profile.0.clone()),
             });
             result.count = result.data.len();
             result.truncated |= row.truncated;

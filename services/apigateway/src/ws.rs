@@ -15,7 +15,10 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, warn};
 use voltage_rtdb::{KeySpaceConfig, MeasurementEnumPoints, Rtdb, measurement_enum_view};
 
-use crate::homepage_devices::{HomepageDevices, finite_number, sample_timestamp};
+use crate::homepage_devices::{
+    HomepageDevices, Inventory, STALE_AFTER_MS, finite_number, sample_timestamp,
+};
+use crate::statistics_energy::{Measurement, power_channel, power_point};
 
 // ── Subscription State ────────────────────────────────────────────────────────
 
@@ -456,8 +459,9 @@ async fn push_homepage_data(hub: &WsHub, devices: &HomepageDevices) {
     }
 
     let now = Utc::now();
+    let inventory = devices.inventory().await.ok();
     let (updates, statuses) = tokio::join!(
-        homepage_updates(&hub.db, hub.rtdb.as_ref()),
+        homepage_updates(&hub.db, hub.rtdb.as_ref(), inventory.as_deref()),
         devices.statuses(hub.rtdb.as_ref(), now.timestamp_millis()),
     );
     let statuses = statuses
@@ -480,23 +484,20 @@ async fn push_homepage_data(hub: &WsHub, devices: &HomepageDevices) {
     }
 }
 
-async fn homepage_updates(db: &SqlitePool, rtdb: &impl Rtdb) -> Vec<Value> {
+async fn homepage_updates(
+    db: &SqlitePool,
+    rtdb: &impl Rtdb,
+    inventory: Option<&Inventory>,
+) -> Vec<Value> {
     let points = load_homepage_points(db).await;
     futures::stream::iter(points)
         .map(|point| async move {
-            let (value, ts) = match point.formula.rsplit_once(':') {
-                Some((key, field)) if !key.is_empty() && !field.is_empty() => {
-                    let timestamp_key = KeySpaceConfig::point_timestamp_key(key);
-                    let (value, ts) = tokio::join!(
-                        rtdb.hash_get(key, field),
-                        rtdb.hash_get(&timestamp_key, field),
-                    );
-                    (
-                        value.ok().flatten().as_deref().and_then(finite_number),
-                        ts.ok().flatten().as_deref().and_then(sample_timestamp),
-                    )
-                },
-                _ => (None, None),
+            let (value, ts) = match (point.id, point.name.as_str()) {
+                (5, "PV Power") => homepage_power(rtdb, inventory, 0).await,
+                (6, "Diesel Power") => homepage_power(rtdb, inventory, 1).await,
+                (7, "BESS Power") => homepage_power(rtdb, inventory, 3).await,
+                (19, "SOC") => homepage_soc(rtdb, inventory, &point.formula).await,
+                _ => homepage_reading(rtdb, &point.formula).await,
             };
             json!({
                 "id": point.id,
@@ -510,6 +511,108 @@ async fn homepage_updates(db: &SqlitePool, rtdb: &impl Rtdb) -> Vec<Value> {
         .buffered(6)
         .collect()
         .await
+}
+
+async fn homepage_reading(rtdb: &impl Rtdb, formula: &str) -> (Option<f64>, Option<i64>) {
+    match formula.rsplit_once(':') {
+        Some((key, field)) if !key.is_empty() && !field.is_empty() => {
+            let timestamp_key = KeySpaceConfig::point_timestamp_key(key);
+            let (value, ts) = tokio::join!(
+                rtdb.hash_get(key, field),
+                rtdb.hash_get(&timestamp_key, field)
+            );
+            (
+                value.ok().flatten().as_deref().and_then(finite_number),
+                ts.ok().flatten().as_deref().and_then(sample_timestamp),
+            )
+        },
+        _ => (None, None),
+    }
+}
+
+async fn model_reading(rtdb: &impl Rtdb, point: &Measurement) -> Option<(f64, i64)> {
+    let key = &point.key.redis_key;
+    let field = &point.key.point_id;
+    let timestamp_key = KeySpaceConfig::point_timestamp_key(key);
+    let (value, ts) = tokio::join!(
+        rtdb.hash_get(key, field),
+        rtdb.hash_get(&timestamp_key, field)
+    );
+    let value = point.value(finite_number(value.ok().flatten()?.as_ref())?)?;
+    let ts = sample_timestamp(ts.ok().flatten()?.as_ref())?;
+    let now = Utc::now().timestamp_millis();
+    (ts <= now + 5_000 && now - ts <= STALE_AFTER_MS).then_some((value, ts))
+}
+
+async fn homepage_power(
+    rtdb: &impl Rtdb,
+    inventory: Option<&Inventory>,
+    channel: usize,
+) -> (Option<f64>, Option<i64>) {
+    let Some(inventory) = inventory else {
+        return (None, None);
+    };
+    let points: Option<Vec<_>> = inventory
+        .devices
+        .iter()
+        .filter(|device| power_channel(device, inventory) == Some(channel))
+        .map(|device| power_point(device, channel))
+        .collect();
+    let Some(points) = points else {
+        return (None, None);
+    };
+    let readings = futures::stream::iter(points)
+        .map(|point| async move { model_reading(rtdb, &point).await })
+        .buffered(6)
+        .collect::<Vec<_>>()
+        .await;
+    let Some(readings) = readings.into_iter().collect::<Option<Vec<_>>>() else {
+        return (None, None);
+    };
+    let sum = readings.iter().map(|(value, _)| value).sum::<f64>();
+    (
+        sum.is_finite()
+            .then_some(sum)
+            .filter(|_| !readings.is_empty()),
+        readings.iter().map(|(_, ts)| *ts).min(),
+    )
+}
+
+async fn homepage_soc(
+    rtdb: &impl Rtdb,
+    inventory: Option<&Inventory>,
+    formula: &str,
+) -> (Option<f64>, Option<i64>) {
+    let Some(inventory) = inventory else {
+        return (None, None);
+    };
+    let Some(point) = homepage_soc_point(inventory, formula) else {
+        return (None, None);
+    };
+    model_reading(rtdb, &point)
+        .await
+        .filter(|(value, _)| (0.0..=100.0).contains(value))
+        .map_or((None, None), |(value, ts)| (Some(value), Some(ts)))
+}
+
+fn homepage_soc_point(inventory: &Inventory, formula: &str) -> Option<Measurement> {
+    let mut points = inventory
+        .devices
+        .iter()
+        .filter(|device| power_channel(device, inventory) == Some(3))
+        .filter_map(|device| Measurement::find(device, &["SOC"], "%"));
+    let first = points.next()?;
+    if let Some((key, field)) = formula.rsplit_once(':') {
+        if first.key.redis_key == key && first.key.point_id == field {
+            return Some(first);
+        }
+        if let Some(point) =
+            points.find(|point| point.key.redis_key == key && point.key.point_id == field)
+        {
+            return Some(point);
+        }
+    }
+    Some(first)
 }
 
 async fn push_rule_data(hub: &Arc<WsHub>, client_id: &str, rule_id: i64) {
@@ -885,7 +988,7 @@ mod tests {
         )
         .await?;
 
-        let updates = homepage_updates(&db, &rtdb).await;
+        let updates = homepage_updates(&db, &rtdb, None).await;
         assert_eq!(updates[0]["values"], json!(0.0));
         assert_eq!(updates[0]["ts"], json!(1_800_000_000_000i64));
         assert_eq!(updates[1]["ts"], Value::Null);

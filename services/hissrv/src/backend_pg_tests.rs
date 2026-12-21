@@ -376,3 +376,62 @@ async fn counter_buckets_check_both_boundaries_and_every_record_for_resets() {
     );
     backend.pool.close().await;
 }
+
+#[tokio::test]
+#[ignore = "requires HISSRV_TEST_DATABASE_URL pointing to a test PostgreSQL server"]
+async fn profile_keeps_actual_extrema_integrates_both_signs_and_excludes_gaps() {
+    let backend = backend().await;
+    let records = [
+        (-60, 4.0),
+        (60, -2.0),
+        (180, -3.0),
+        (300, 10.0),
+        (1_200, 5.0),
+    ];
+    backend
+        .write_batch(
+            records
+                .into_iter()
+                .map(|(seconds, value)| DataPoint {
+                    time: start() + Duration::seconds(seconds),
+                    redis_key: "inst:1:M".into(),
+                    point_id: "1".into(),
+                    value: Some(value),
+                    string_value: None,
+                })
+                .collect(),
+        )
+        .await
+        .unwrap();
+    let keys = [("inst:1:M".into(), "1".into())];
+    let read = |aggregation| {
+        backend.query_batch(
+            &keys,
+            start(),
+            start() + Duration::seconds(1_800),
+            100,
+            Some(IntervalQuery {
+                seconds: 300,
+                aggregation,
+            }),
+        )
+    };
+    let power = read(IntervalAggregation::Profile).await.unwrap();
+    let first = power[0].data[0].profile.as_ref().unwrap();
+    assert_eq!((first.minimum, first.maximum), (Some(-3.0), Some(-2.0)));
+    assert_eq!(
+        parse_time(first.minimum_time.as_deref().unwrap()).unwrap(),
+        start() + Duration::seconds(180)
+    );
+    assert_eq!(first.covered_seconds, 300.0);
+    assert!((first.positive_hours - 4.0 / 60.0).abs() < 1e-9);
+    assert!((first.negative_hours - 10.0 / 60.0).abs() < 1e-9);
+    assert_eq!(
+        power[0].data[1].profile.as_ref().unwrap().covered_seconds,
+        0.0
+    );
+    assert!(power[0].data[2].profile.is_none());
+    let soc = read(IntervalAggregation::SocProfile).await.unwrap();
+    assert!(soc[0].data[0].profile.is_none());
+    assert_eq!(soc[0].data[1].profile.as_ref().unwrap().maximum, Some(10.0));
+}

@@ -22,6 +22,7 @@ pub struct DeviceNames {
     pub device_name: Option<String>,
     pub point_name: Option<String>,
     pub unit: Option<String>,
+    pub instance_created_at: Option<String>,
 }
 
 impl DeviceNames {
@@ -75,14 +76,15 @@ async fn resolve_instance(
     data_type: &str,
     point_id: i64,
 ) -> DeviceNames {
-    let row: Option<(String, String)> =
-        sqlx::query_as("SELECT instance_name, product_name FROM instances WHERE instance_id = ?")
-            .bind(instance_id)
-            .fetch_optional(pool)
-            .await
-            .unwrap_or(None);
+    let row: Option<(String, String, Option<String>)> = sqlx::query_as(
+        "SELECT instance_name, product_name, created_at FROM instances WHERE instance_id = ?",
+    )
+    .bind(instance_id)
+    .fetch_optional(pool)
+    .await
+    .unwrap_or(None);
 
-    let Some((instance_name, product_name)) = row else {
+    let Some((instance_name, product_name, instance_created_at)) = row else {
         return DeviceNames::default();
     };
 
@@ -98,6 +100,7 @@ async fn resolve_instance(
 
     DeviceNames {
         device_name: Some(instance_name),
+        instance_created_at,
         point_name: point.map(|p| p.name.clone()),
         unit: point.map(|p| p.unit.clone()).filter(|u| !u.is_empty()),
     }
@@ -121,6 +124,7 @@ async fn resolve_channel(
     if data_type == AlertRule::CHANNEL_ONLINE_DATA_TYPE {
         return DeviceNames {
             device_name,
+            instance_created_at: None,
             point_name: None,
             unit: None,
         };
@@ -129,6 +133,7 @@ async fn resolve_channel(
     let Some(table) = point_table_for_data_type(data_type) else {
         return DeviceNames {
             device_name,
+            instance_created_at: None,
             point_name: None,
             unit: None,
         };
@@ -146,11 +151,13 @@ async fn resolve_channel(
     match row {
         Some((point_name, unit)) => DeviceNames {
             device_name,
+            instance_created_at: None,
             point_name: Some(point_name),
             unit: unit.filter(|u| !u.is_empty()),
         },
         None => DeviceNames {
             device_name,
+            instance_created_at: None,
             point_name: None,
             unit: None,
         },

@@ -12,7 +12,7 @@ use voltage_rtdb::{KeySpaceConfig, MeasurementEnumPoints, Rtdb, measurement_enum
 
 const INVENTORY_REFRESH: Duration = Duration::from_secs(10);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
-const STALE_AFTER_MS: i64 = 60_000;
+pub(crate) const STALE_AFTER_MS: i64 = 60_000;
 
 pub(crate) struct HomepageDevices {
     pub(crate) http: reqwest::Client,
@@ -59,7 +59,7 @@ impl HomepageDevices {
             .json::<SuccessResponse<Topology>>()
             .await?
             .data;
-        let load_meters = topology.flow_json.load_meters();
+        let load_connections = topology.flow_json.load_connections();
         let mut seen = HashSet::new();
         let nodes = topology
             .flow_json
@@ -94,7 +94,8 @@ impl HomepageDevices {
             .await;
         Ok(Inventory {
             devices,
-            load_meters,
+            load_meters: load_connections.iter().map(|&(meter, _)| meter).collect(),
+            metered_loads: load_connections.iter().map(|&(_, load)| load).collect(),
         })
     }
 
@@ -167,7 +168,7 @@ struct Edge {
 }
 
 impl Flow {
-    fn load_meters(&self) -> HashSet<u32> {
+    fn load_connections(&self) -> Vec<(u32, u32)> {
         let nodes: HashMap<_, _> = self
             .nodes
             .iter()
@@ -182,8 +183,12 @@ impl Flow {
                     product_kind(&source.product_name),
                     product_kind(&target.product_name),
                 ) {
-                    (DeviceKind::Meter, DeviceKind::Load) => Some(source.instance_id),
-                    (DeviceKind::Load, DeviceKind::Meter) => Some(target.instance_id),
+                    (DeviceKind::Meter, DeviceKind::Load) => {
+                        Some((source.instance_id, target.instance_id))
+                    },
+                    (DeviceKind::Load, DeviceKind::Meter) => {
+                        Some((target.instance_id, source.instance_id))
+                    },
                     _ => None,
                 }
             })
@@ -211,6 +216,7 @@ pub(crate) struct Device {
 pub(crate) struct Inventory {
     pub(crate) devices: Vec<Device>,
     pub(crate) load_meters: HashSet<u32>,
+    pub(crate) metered_loads: HashSet<u32>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

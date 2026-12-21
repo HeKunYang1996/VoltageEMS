@@ -59,10 +59,12 @@ impl Metric {
 
 pub(crate) type History = HashMap<SeriesKey, HistorySeries>;
 
+#[derive(Clone)]
 pub(crate) struct Measurement {
     pub(crate) key: SeriesKey,
     pub(crate) factor: f64,
     pub(crate) daily: bool,
+    pub(crate) name: String,
 }
 
 impl Measurement {
@@ -81,6 +83,7 @@ impl Measurement {
                 },
                 factor: unit_factor(point.unit.as_deref()?, unit)?,
                 daily: name.contains("Today") || name.contains("Daily"),
+                name: point.name.clone(),
             })
         })
     }
@@ -94,10 +97,11 @@ impl Measurement {
 pub(crate) struct EnergySource {
     pub(crate) id: u32,
     pub(crate) metric: Metric,
-    boundary: &'static str,
+    pub(crate) boundary: &'static str,
     pub(crate) point: Option<Measurement>,
     pub(crate) definitions_available: bool,
     pub(crate) max_power: Option<f64>,
+    pub(crate) fuel_rate: Option<f64>,
 }
 
 pub(crate) fn energy_sources(inventory: &Inventory) -> Vec<EnergySource> {
@@ -111,6 +115,7 @@ pub(crate) fn energy_sources(inventory: &Inventory) -> Vec<EnergySource> {
                 point: Measurement::find(device, names, "kWh"),
                 definitions_available: device.points.is_some(),
                 max_power,
+                fuel_rate: positive_property(device, "Fuel Consumption Rate", "L/kWh"),
             });
         };
         match product_kind(&device.product_name) {
@@ -123,11 +128,10 @@ pub(crate) fn energy_sources(inventory: &Inventory) -> Vec<EnergySource> {
                     "Energy Today",
                 ];
                 let dc = ["PV Energy Total", "PV Energy Today", "PV Daily Energy"];
-                let (boundary, names) = if Measurement::find(device, &ac, "kWh").is_some() {
-                    ("PV AC output", ac.as_slice())
-                } else {
-                    // Current AC inverter templates still meter this counter at the PV input.
+                let (boundary, names) = if Measurement::find(device, &dc, "kWh").is_some() {
                     ("PV DC input", dc.as_slice())
+                } else {
+                    ("PV AC output", ac.as_slice())
                 };
                 add(Metric::Pv, boundary, names, None);
             },
@@ -155,7 +159,7 @@ pub(crate) fn energy_sources(inventory: &Inventory) -> Vec<EnergySource> {
                 Metric::Diesel,
                 "Generator AC output",
                 &["AC Energy Total", "Diesel Energy", "AC Daily Energy"],
-                rated_power(device),
+                positive_property(device, "Max Power", "kW"),
             ),
             DeviceKind::Meter if inventory.load_meters.contains(&device.id) => add(
                 Metric::Load,
@@ -167,28 +171,63 @@ pub(crate) fn energy_sources(inventory: &Inventory) -> Vec<EnergySource> {
                 ],
                 None,
             ),
+            DeviceKind::Load if !inventory.metered_loads.contains(&device.id) => add(
+                Metric::Load,
+                "Load AC input",
+                &["Load Energy Total", "Load Daily Energy"],
+                None,
+            ),
             _ => {},
         }
     }
     result
 }
 
-fn rated_power(device: &Device) -> Option<f64> {
+pub(crate) fn positive_property(device: &Device, name: &str, target: &str) -> Option<f64> {
     let property = device
         .points
         .as_ref()?
         .properties
         .iter()
-        .find(|p| p.name == "Max Power")?;
+        .find(|p| p.name == name)?;
     let raw = property.value.as_ref()?;
     let value = raw.as_f64().or_else(|| raw.as_str()?.trim().parse().ok())?;
     let unit = property
         .unit
         .as_deref()
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or("kW");
-    let value = value * unit_factor(unit, "kW")?;
+        .unwrap_or(target);
+    let value = value * unit_factor(unit, target)?;
     (value.is_finite() && value > 0.0).then_some(value)
+}
+
+pub(crate) const POWER_CHANNELS: [(&str, &str, &str); 4] = [
+    ("PV DC", "chart.pv", "PV DC input"),
+    ("DG AC", "chart.dg", "Generator AC output"),
+    ("Load AC", "chart.load", "Load AC input"),
+    ("Battery DC", "chart.ess", "Battery DC side"),
+];
+
+pub(crate) fn power_channel(device: &Device, inventory: &Inventory) -> Option<usize> {
+    match product_kind(&device.product_name) {
+        DeviceKind::Inverter | DeviceKind::Hybrid => Some(0),
+        DeviceKind::Diesel => Some(1),
+        DeviceKind::Meter if inventory.load_meters.contains(&device.id) => Some(2),
+        DeviceKind::Load if !inventory.metered_loads.contains(&device.id) => Some(2),
+        DeviceKind::Battery => Some(3),
+        _ => None,
+    }
+}
+
+pub(crate) fn power_point(device: &Device, channel: usize) -> Option<Measurement> {
+    let names: &[&str] = match channel {
+        0 => &["DC Input Power", "PV Input Power"],
+        1 => &["AC Power", "Diesel Power"],
+        2 => &["AC Power", "Load Power"],
+        3 => &["Battery Power"],
+        _ => return None,
+    };
+    Measurement::find(device, names, "kW")
 }
 
 pub(crate) fn source_notes(sources: &[EnergySource]) -> Vec<String> {
@@ -214,7 +253,7 @@ pub(crate) fn source_notes(sources: &[EnergySource]) -> Vec<String> {
     notes
 }
 
-fn combine_sources(sources: &[EnergySource], metric: Metric) -> bool {
+pub(crate) fn combine_sources(sources: &[EnergySource], metric: Metric) -> bool {
     let mut sources = sources.iter().filter(|s| s.metric == metric);
     sources
         .next()
@@ -248,6 +287,8 @@ pub(crate) fn counter_value(
 pub(crate) struct EnergyData {
     pub(crate) times: Vec<DateTime<Utc>>,
     pub(crate) values: [Vec<Option<f64>>; 5],
+    mixed: [bool; 5],
+    recorded: [Vec<Option<f64>>; 5],
 }
 
 impl EnergyData {
@@ -310,7 +351,35 @@ impl EnergyData {
                 })
                 .collect()
         });
-        Self { times, values }
+        let mixed = METRICS.map(|metric| {
+            sources.iter().any(|s| s.metric == metric) && !combine_sources(sources, metric)
+        });
+        let recorded = METRICS.map(|metric| {
+            if !combine_sources(sources, metric) {
+                return vec![None; times.len()];
+            }
+            let matching: Vec<_> = sources
+                .iter()
+                .zip(&source_values)
+                .filter_map(|(source, values)| (source.metric == metric).then_some(values))
+                .collect();
+            times
+                .iter()
+                .map(|time| {
+                    sum_recorded(
+                        matching
+                            .iter()
+                            .filter_map(|series| series.get(time).copied().flatten()),
+                    )
+                })
+                .collect()
+        });
+        Self {
+            times,
+            values,
+            mixed,
+            recorded,
+        }
     }
 
     pub(crate) fn totals(&self) -> [Option<f64>; 5] {
@@ -333,6 +402,11 @@ pub(crate) fn complete_sum(values: impl IntoIterator<Item = Option<f64>>) -> Opt
     let mut values = values.into_iter();
     let first = values.next()??;
     let total = values.try_fold(first, |sum, value| Some(sum + value?))?;
+    total.is_finite().then_some(total)
+}
+
+fn sum_recorded(mut values: impl Iterator<Item = f64>) -> Option<f64> {
+    let total = values.next()? + values.sum::<f64>();
     total.is_finite().then_some(total)
 }
 
@@ -388,16 +462,35 @@ pub(crate) struct Indicator {
     unit: &'static str,
     change: Option<f64>,
     previous: Option<f64>,
+    quality: &'static str,
+    pub(crate) recorded_value: Option<f64>,
+    covered_buckets: usize,
+    recorded_buckets: usize,
+    expected_buckets: usize,
 }
 
 pub(crate) fn indicators(current: &EnergyData, previous: Option<EnergyData>) -> Vec<Indicator> {
-    let current = current.totals();
+    let totals = current.totals();
     let previous = previous.map(|data| data.totals()).unwrap_or([None; 5]);
     METRICS
         .into_iter()
-        .zip(current)
+        .zip(totals)
+        .enumerate()
         .zip(previous)
-        .map(|((metric, value), previous)| {
+        .map(|((index, (metric, value)), previous)| {
+            let covered_buckets = current.values[index].iter().flatten().count();
+            let expected_buckets = current.times.len();
+            let recorded_buckets = current.recorded[index].iter().flatten().count();
+            let recorded_value = sum_recorded(current.recorded[index].iter().flatten().copied());
+            let quality = if current.mixed[index] {
+                "mixed_boundary"
+            } else if value.is_some() {
+                "complete"
+            } else if recorded_value.is_some() {
+                "partial"
+            } else {
+                "no_data"
+            };
             let change = value.zip(previous).and_then(|(value, previous)| {
                 (previous > 0.0)
                     .then(|| (value / previous - 1.0) * 100.0)
@@ -409,6 +502,11 @@ pub(crate) fn indicators(current: &EnergyData, previous: Option<EnergyData>) -> 
                 unit: "kWh",
                 change,
                 previous,
+                quality,
+                recorded_value,
+                covered_buckets,
+                recorded_buckets,
+                expected_buckets,
             }
         })
         .collect()

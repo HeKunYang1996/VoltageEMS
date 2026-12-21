@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,12 +12,15 @@ use common::{AppError, ErrorInfo, SuccessResponse};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use utoipa::ToSchema;
-use voltage_rtdb::KeySpaceConfig;
 
 use crate::chart_history::{self, HistoryChart, HistoryChartQuery, HistorySeriesMeta};
 use crate::chart_statistics::{self, StatisticsChart, StatisticsDetails, StatisticsQuery};
-use crate::homepage_devices::{Device, DevicePoints};
 use crate::state::AppState;
+use crate::statistics_energy::{
+    EnergyData, Metric, complete_sum, counter_value, energy_sources, power_channel, power_point,
+    ticks,
+};
+use crate::statistics_range::Range;
 
 const WINDOW: TimeDelta = TimeDelta::hours(6);
 // Match the previous homepage's ceil(6 hours / 5000) sampling interval.
@@ -97,6 +100,8 @@ pub(crate) struct ChartMeta {
     pub(crate) notes: Vec<String>,
     pub(crate) generated_at: DateTime<Utc>,
     pub(crate) source_range: SourceRange,
+    #[serde(flatten)]
+    pub(crate) diagnostics: ChartDiagnostics,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) interval_seconds: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -107,7 +112,29 @@ pub(crate) struct ChartMeta {
     pub(crate) time_zone: Option<String>,
 }
 
+#[derive(Default, Serialize)]
+pub(crate) struct ChartDiagnostics {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) comparison_range: Option<SourceRange>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) sample_range: Option<SourceRange>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) sources: Vec<ChartSourceMeta>,
+}
+
 #[derive(Serialize)]
+pub(crate) struct ChartSourceMeta {
+    pub(crate) series: &'static str,
+    pub(crate) instance_id: u32,
+    pub(crate) point_id: Option<String>,
+    pub(crate) point_name: Option<String>,
+    pub(crate) boundary: &'static str,
+    pub(crate) sample_range: Option<SourceRange>,
+    pub(crate) covered_buckets: usize,
+    pub(crate) expected_buckets: usize,
+}
+
+#[derive(Clone, Serialize)]
 pub(crate) struct SourceRange {
     pub(crate) start: DateTime<Utc>,
     pub(crate) end: DateTime<Utc>,
@@ -155,6 +182,19 @@ pub(crate) struct HistoryPoint {
     pub(crate) value: Option<f64>,
     pub(crate) observed_at: Option<DateTime<Utc>>,
     pub(crate) counter_reset: Option<CounterReset>,
+    pub(crate) first_sample_at: Option<DateTime<Utc>>,
+    pub(crate) profile: Option<BucketProfile>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct BucketProfile {
+    pub(crate) minimum: Option<f64>,
+    pub(crate) minimum_time: Option<DateTime<Utc>>,
+    pub(crate) maximum: Option<f64>,
+    pub(crate) maximum_time: Option<DateTime<Utc>>,
+    pub(crate) covered_seconds: f64,
+    pub(crate) positive_hours: f64,
+    pub(crate) negative_hours: f64,
 }
 
 #[derive(Deserialize)]
@@ -173,132 +213,10 @@ pub(crate) struct HistorySummary {
     pub(crate) average: f64,
 }
 
-struct ChartSeries {
-    name: &'static str,
-    color_token: &'static str,
-    terms: Vec<(SeriesKey, f64)>,
-}
-
-#[derive(Clone, Copy)]
-enum Source {
-    Pv,
-    Diesel,
-    Storage,
-}
-
-impl Source {
-    fn matches(self, device: &Device) -> bool {
-        let product = device.product_name.as_str();
-        let kind = product
-            .strip_prefix("Single_Phase_")
-            .or_else(|| product.strip_prefix("Three_Phase_"))
-            .unwrap_or(product);
-        let accepts = |kind: &str| match self {
-            Self::Pv => matches!(kind, "AC_Inverter" | "Hybrid_Inverter"),
-            Self::Diesel => kind == "Diesel",
-            Self::Storage => matches!(kind, "Battery" | "PCS" | "Hybrid_Inverter"),
-        };
-        accepts(kind) || device.product_type.as_deref().is_some_and(accepts)
-    }
-
-    fn select(self, devices: &[Device], id: Option<u32>) -> Option<&Device> {
-        if let Some(id) = id {
-            return devices
-                .iter()
-                .find(|device| device.id == id && self.matches(device));
-        }
-        // The old homepage took the primary Battery in topology order.
-        if matches!(self, Self::Storage)
-            && let Some(battery) = devices
-                .iter()
-                .find(|device| device.product_name == "Battery")
-        {
-            return Some(battery);
-        }
-        devices.iter().find(|device| self.matches(device))
-    }
-
-    fn series(self, chart: Chart, device: Option<(u32, &DevicePoints)>) -> ChartSeries {
-        let (name, color_token) = match (self, chart) {
-            (Self::Pv, _) => ("PV", "chart.pv"),
-            (Self::Diesel, _) => ("DG", "chart.dg"),
-            (Self::Storage, Chart::Power) => ("ESS", "chart.ess"),
-            (Self::Storage, Chart::Energy) => ("ESS Discharge", "chart.ess"),
-        };
-        let mut terms = Vec::new();
-        if let Some((id, points)) = device {
-            let point = |names, sign| resolve_term(id, points, names, chart, sign);
-            match (self, chart) {
-                (Self::Pv, Chart::Power) => terms.extend(point(
-                    &["DC Input Power", "PV Input Power", "Total Power"],
-                    1.0,
-                )),
-                (Self::Pv, Chart::Energy) => terms.extend(point(
-                    &[
-                        "PV Energy Total",
-                        "Energy Total",
-                        "Total Energy",
-                        "PV Energy Today",
-                        "Energy Today",
-                    ],
-                    1.0,
-                )),
-                (Self::Diesel, Chart::Power) => {
-                    terms.extend(point(&["AC Power", "Diesel Power"], 1.0))
-                },
-                (Self::Diesel, Chart::Energy) => {
-                    terms.extend(point(&["AC Energy Total", "Diesel Energy"], 1.0))
-                },
-                (Self::Storage, Chart::Energy) => terms.extend(point(&["Discharge Energy"], 1.0)),
-                (Self::Storage, Chart::Power) => {
-                    if let (Some(discharge), Some(charge)) = (
-                        point(&["Discharge Power"], 1.0),
-                        point(&["Charge Power"], -1.0),
-                    ) {
-                        terms.extend([discharge, charge]);
-                    } else {
-                        // Current product templates are charge-positive; the chart is discharge-positive.
-                        terms.extend(point(&["Battery Power"], -1.0));
-                    }
-                },
-            }
-        }
-        ChartSeries {
-            name,
-            color_token,
-            terms,
-        }
-    }
-}
-
-fn resolve_term(
-    instance_id: u32,
-    points: &DevicePoints,
-    names: &[&str],
-    chart: Chart,
-    sign: f64,
-) -> Option<(SeriesKey, f64)> {
-    names.iter().find_map(|name| {
-        let point = points
-            .measurements
-            .iter()
-            .find(|point| point.name == *name && !point.is_enum())?;
-        let factor = unit_factor(point.unit.as_deref()?, chart.unit())?;
-        Some((
-            SeriesKey {
-                redis_key: KeySpaceConfig::production_cached()
-                    .instance_measurement_key(instance_id),
-                point_id: point.id.to_string(),
-            },
-            factor * sign,
-        ))
-    })
-}
-
 pub(crate) fn unit_factor(unit: &str, target: &str) -> Option<f64> {
     match (unit.trim().to_ascii_lowercase().as_str(), target) {
         ("w", "kW") | ("wh", "kWh") => Some(0.001),
-        ("kw", "kW") | ("kwh", "kWh") | ("%", "%") => Some(1.0),
+        ("kw", "kW") | ("kwh", "kWh") | ("%", "%") | ("l/kwh", "L/kWh") => Some(1.0),
         ("mw", "kW") | ("mwh", "kWh") => Some(1000.0),
         _ => None,
     }
@@ -356,73 +274,137 @@ pub(crate) async fn get_chart(
         .checked_sub_signed(WINDOW)
         .ok_or_else(|| invalid_query("Invalid end_time"))?;
 
+    let zone = query
+        .time_zone
+        .as_deref()
+        .unwrap_or("UTC")
+        .parse()
+        .map_err(|_| invalid_query("time_zone must be an IANA time zone"))?;
+    let range = Range { start, end, zone };
     let ids = query.instance_ids.unwrap_or_default();
-    let devices = state.homepage_devices.inventory().await.map_err(|error| {
+    let inventory = state.homepage_devices.inventory().await.map_err(|error| {
         tracing::warn!(%error, "Unable to load homepage chart sources");
         unavailable("Station topology unavailable")
     })?;
-    let series = [
-        (Source::Pv, ids.pv),
-        (Source::Diesel, ids.dg),
-        (Source::Storage, ids.ess),
-    ]
-    .into_iter()
-    .map(|(source, id)| {
-        let device = source.select(&devices.devices, id);
-        if let Some(id) = id
-            && device.is_none()
+    for (channel, expected) in [(0, ids.pv), (1, ids.dg), (3, ids.ess)] {
+        if let Some(id) = expected
+            && !inventory
+                .devices
+                .iter()
+                .any(|device| device.id == id && power_channel(device, &inventory) == Some(channel))
         {
             return Err(invalid_query(format!(
-                "Instance {id} does not match this source in the saved station topology"
+                "Instance {id} does not match the requested source in the saved station topology"
             )));
         }
-        let points = device
-            .map(|device| {
-                device
-                    .points
-                    .as_ref()
-                    .map(|points| (device.id, points))
-                    .ok_or_else(|| {
-                        unavailable(format!(
-                            "Point definitions unavailable for instance {}",
-                            device.id
-                        ))
-                    })
-            })
-            .transpose()?;
-        Ok(source.series(chart, points))
-    })
-    .collect::<Result<Vec<_>, _>>()?;
-    let mut seen = HashSet::new();
-    let queries: Vec<_> = series
-        .iter()
-        .flat_map(|series| &series.terms)
-        .filter_map(|(key, _)| seen.insert(key).then_some(key.clone()))
-        .collect();
-    let history = if queries.is_empty() {
-        Vec::new()
-    } else {
-        load_history(
-            &state.homepage_devices.http,
-            BatchRequest {
-                start_time: start,
-                end_time: end,
-                interval_seconds: Some(INTERVAL_SECONDS),
-                aggregation: None,
-                limit_per_series: None,
-                series: queries,
-            },
-            Duration::from_secs(3),
-        )
-        .await?
+    }
+    let client = &state.homepage_devices.http;
+    let mut diagnostics = Vec::new();
+    let mut notes = Vec::new();
+    let (series, step, aggregation) = match chart {
+        Chart::Power => {
+            let selected: Vec<_> = inventory
+                .devices
+                .iter()
+                .filter_map(|device| {
+                    let channel = power_channel(device, &inventory)?;
+                    let id = match channel {
+                        0 => ids.pv,
+                        1 => ids.dg,
+                        3 => ids.ess,
+                        _ => return None,
+                    };
+                    (id.is_none_or(|id| device.id == id))
+                        .then(|| (channel, device.id, power_point(device, channel)))
+                })
+                .collect();
+            let keys = chart_statistics::history_keys(
+                selected.iter().filter_map(|(_, _, point)| point.as_ref()),
+            );
+            let step = INTERVAL_SECONDS;
+            let history =
+                chart_statistics::fetch_history(client, &keys, range, Some(step), None).await?;
+            let times: Vec<_> = ticks(range, step).collect();
+            let series = [(0, "PV", "chart.pv", "PV DC input"), (1, "DG", "chart.dg", "Generator AC output"),
+                (3, "ESS", "chart.ess", "Battery DC side")].into_iter().map(|(channel, name, color, boundary)| {
+                let lookups: Vec<_> = selected.iter().filter(|(source, ..)| *source == channel)
+                    .map(|(_, id, point)| {
+                        diagnostics.push(chart_statistics::source_meta(name, *id, boundary, point.as_ref(), &history,
+                            times.len(), |sample| sample.value.is_some()));
+                        if point.is_none() { notes.push(format!("No {name} power measurement for instance {id}")); }
+                        let point = point.as_ref()?;
+                        Some(history.get(&point.key)?.data.iter()
+                            .map(|s| (s.time, s.value.and_then(|v| point.value(v))))
+                            .collect::<HashMap<_, _>>())
+                    }).collect();
+                let data: Vec<_> = times.iter().map(|time| (time.timestamp_millis(), complete_sum(
+                    lookups.iter().map(|values| values.as_ref()?.get(time).copied().flatten())
+                ))).collect();
+                json!({"name": name, "type": "line", "showSymbol": false, "colorToken": color, "data": data})
+            }).collect::<Vec<_>>();
+            (series, step, "last")
+        },
+        Chart::Energy => {
+            let sources: Vec<_> = energy_sources(&inventory)
+                .into_iter()
+                .filter(|source| {
+                    let selected = match source.metric {
+                        Metric::Pv => ids.pv,
+                        Metric::Diesel => ids.dg,
+                        Metric::Charge | Metric::Discharge => ids.ess,
+                        Metric::Load => return false,
+                    };
+                    selected.is_none_or(|id| source.id == id)
+                })
+                .collect();
+            let keys =
+                chart_statistics::history_keys(sources.iter().filter_map(|s| s.point.as_ref()));
+            let step = chart_statistics::HOUR;
+            let history =
+                chart_statistics::fetch_history(client, &keys, range, Some(step), Some("counter"))
+                    .await?;
+            let measured = EnergyData::new(&sources, &history, range, Some(step));
+            notes = crate::statistics_energy::source_notes(&sources);
+            diagnostics = sources
+                .iter()
+                .map(|s| {
+                    chart_statistics::source_meta(
+                        s.metric.key(),
+                        s.id,
+                        s.boundary,
+                        s.point.as_ref(),
+                        &history,
+                        measured.times.len(),
+                        |sample| {
+                            s.point.as_ref().is_some_and(|point| {
+                                counter_value(point, sample, range, step).is_some()
+                            })
+                        },
+                    )
+                })
+                .collect();
+            let series = [("PV", "chart.pv", "generation", 0), ("DG", "chart.dg", "generation", 1),
+                ("ESS Discharge", "chart.ess", "generation", 4), ("ESS Charge", "color.primary", "charge", 3)]
+                .into_iter().map(|(name, color, stack, idx)| {
+                    let values: Vec<_> = measured.times.iter().map(|t| t.timestamp_millis())
+                        .zip(&measured.values[idx]).collect();
+                    json!({"name": name, "type": "bar", "stack": stack, "colorToken": color, "data": values})
+                }).collect::<Vec<_>>();
+            (series, step, "counter")
+        },
     };
-
-    let notes = series
-        .iter()
-        .filter(|series| series.terms.is_empty())
-        .map(|series| format!("No compatible measurement configured for {}", series.name))
-        .collect();
-    let (option, empty) = build_option(chart, start, end, series, history);
+    let empty = series.iter().all(|series| {
+        series["data"]
+            .as_array()
+            .is_none_or(|data| data.iter().all(|datum| datum[1].is_null()))
+    });
+    let option = json!({
+        "grid": {"left": 50, "right": 25, "top": 35, "bottom": 24},
+        "tooltip": {"trigger": "axis"}, "legend": {"show": true},
+        "xAxis": {"type": "time", "min": start.timestamp_millis(), "max": end.timestamp_millis()},
+        "yAxis": [{"type": "value", "name": chart.unit()}],
+        "series": if empty { Vec::new() } else { series },
+    });
     Ok(Json(SuccessResponse::new(ChartResult {
         chart_key: key,
         option,
@@ -434,9 +416,10 @@ pub(crate) async fn get_chart(
             truncated: false,
             notes,
             generated_at: now,
-            source_range: SourceRange { start, end },
-            interval_seconds: Some(INTERVAL_SECONDS),
-            aggregation: None,
+            source_range: range.source(),
+            diagnostics: chart_statistics::chart_diagnostics(diagnostics, None),
+            interval_seconds: Some(step),
+            aggregation: Some(aggregation),
             series: Vec::new(),
             time_zone: query.time_zone,
         },
@@ -479,104 +462,6 @@ pub(crate) async fn load_history(
     Ok(result.data.series)
 }
 
-fn build_option(
-    chart: Chart,
-    start: DateTime<Utc>,
-    end: DateTime<Utc>,
-    series: Vec<ChartSeries>,
-    history: Vec<HistorySeries>,
-) -> (Value, bool) {
-    let history: HashMap<_, HashMap<_, _>> = history
-        .into_iter()
-        .map(|series| {
-            (
-                series.key,
-                series
-                    .data
-                    .into_iter()
-                    .map(|sample| (sample.time.timestamp_millis(), sample.value))
-                    .collect(),
-            )
-        })
-        .collect();
-    let ticks = (start.timestamp_millis()..end.timestamp_millis())
-        .step_by(INTERVAL_SECONDS as usize * 1_000);
-    let mut empty = true;
-    let mut option_series = Vec::new();
-    for series in series {
-        let mut previous = None;
-        let data: Vec<_> = ticks
-            .clone()
-            .map(|time| {
-                let sample: Option<f64> = if series.terms.is_empty() {
-                    None
-                } else {
-                    series
-                        .terms
-                        .iter()
-                        .map(|(key, factor)| {
-                            history
-                                .get(key)?
-                                .get(&time)
-                                .copied()
-                                .flatten()
-                                .map(|value| value * factor)
-                        })
-                        .sum()
-                };
-                let sample = sample.filter(|value| value.is_finite());
-                let value = match chart {
-                    Chart::Power => sample,
-                    Chart::Energy => previous
-                        .zip(sample)
-                        .and_then(|(before, after)| (after >= before).then_some(after - before)),
-                };
-                previous = sample;
-                let value = value.filter(|value| value.is_finite()).map(|value| {
-                    let scaled = value * 1000.0;
-                    if scaled.is_finite() {
-                        scaled.round() / 1000.0
-                    } else {
-                        value
-                    }
-                });
-                empty &= value.is_none();
-                (time, value)
-            })
-            .collect();
-        let mut option = json!({
-            "name": series.name,
-            "colorToken": series.color_token,
-            "data": data,
-        });
-        match chart {
-            Chart::Power => {
-                option["type"] = json!("line");
-                option["showSymbol"] = json!(false);
-            },
-            Chart::Energy => {
-                option["type"] = json!("bar");
-                option["stack"] = json!("energy");
-            },
-        }
-        option_series.push(option);
-    }
-    if empty {
-        option_series.clear();
-    }
-    (
-        json!({
-            "grid": {"left": 50, "right": 20, "top": 40, "bottom": 30},
-            "tooltip": {"trigger": "axis"},
-            "legend": {"show": true},
-            "xAxis": {"type": "time", "min": start.timestamp_millis(), "max": end.timestamp_millis()},
-            "yAxis": {"type": "value", "name": chart.unit()},
-            "series": option_series,
-        }),
-        empty,
-    )
-}
-
 pub(crate) fn invalid_query(message: impl Into<String>) -> AppError {
     AppError::new(
         StatusCode::UNPROCESSABLE_ENTITY,
@@ -612,62 +497,6 @@ mod tests {
             serde_json::from_value::<ChartRequest>(request)?,
             ChartRequest::History(_)
         ));
-        Ok(())
-    }
-
-    #[test]
-    fn energy_buckets_keep_zero_and_break_on_reset_or_missing_sample() -> anyhow::Result<()> {
-        let start = DateTime::from_timestamp(1_800_000_000, 0)
-            .ok_or_else(|| anyhow::anyhow!("invalid test time"))?;
-        let step = TimeDelta::seconds(INTERVAL_SECONDS);
-        let end = start + step * 7;
-        let key = SeriesKey {
-            redis_key: KeySpaceConfig::production_cached().instance_measurement_key(1),
-            point_id: "1".into(),
-        };
-        let values = [
-            Some(20.0),
-            Some(22.0),
-            Some(22.0),
-            None,
-            Some(23.0),
-            Some(1.0),
-            Some(4.0),
-        ];
-        let history = HistorySeries {
-            key: key.clone(),
-            truncated: false,
-            summary: None,
-            data: values
-                .into_iter()
-                .enumerate()
-                .map(|(i, value)| HistoryPoint {
-                    time: start + step * i as i32,
-                    value,
-                    observed_at: None,
-                    counter_reset: None,
-                })
-                .collect(),
-        };
-        let series = ChartSeries {
-            name: "PV",
-            color_token: "chart.pv",
-            terms: vec![(key, 1.0)],
-        };
-        let (option, empty) = build_option(Chart::Energy, start, end, vec![series], vec![history]);
-        assert!(!empty);
-        assert_eq!(
-            option["series"][0]["data"],
-            json!([
-                [start.timestamp_millis(), null],
-                [(start + step).timestamp_millis(), 2.0],
-                [(start + step * 2).timestamp_millis(), 0.0],
-                [(start + step * 3).timestamp_millis(), null],
-                [(start + step * 4).timestamp_millis(), null],
-                [(start + step * 5).timestamp_millis(), null],
-                [(start + step * 6).timestamp_millis(), 3.0]
-            ])
-        );
         Ok(())
     }
 }

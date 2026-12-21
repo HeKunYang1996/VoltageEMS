@@ -1,4 +1,4 @@
-SELECT time, redis_key, point_id, value, NULL::timestamptz AS observed_at,
+SELECT time, redis_key, point_id, value, time AS observed_at,
        total > $5 AS truncated, NULL::jsonb AS summary
 FROM (
     SELECT time, redis_key, point_id, value,

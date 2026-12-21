@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 use voltage_model::PointType;
 
 /// CAN client configuration.
@@ -27,6 +28,9 @@ pub struct CanConfig {
 
     /// Data reading interval in milliseconds.
     pub data_read_interval_ms: u64,
+
+    /// Maximum age of a received frame, if configured.
+    pub frame_timeout_ms: Option<u64>,
 }
 
 impl Default for CanConfig {
@@ -39,6 +43,7 @@ impl Default for CanConfig {
             retry_interval_ms: 2000,
             rx_poll_interval_ms: 50,
             data_read_interval_ms: 1000,
+            frame_timeout_ms: None,
         }
     }
 }
@@ -90,6 +95,9 @@ pub struct CanPoint {
     /// Offset for linear transformation
     #[serde(default)]
     pub offset: f64,
+    /// Highest valid raw integer, checked before applying scale and offset.
+    #[serde(default)]
+    pub raw_max: Option<u32>,
 }
 
 fn default_scale() -> f64 {
@@ -139,6 +147,9 @@ pub struct CanChannelParamsConfig {
     /// Data reading interval in milliseconds.
     #[serde(default = "default_data_read_interval")]
     pub data_read_interval_ms: u64,
+
+    #[serde(default)]
+    pub frame_timeout_ms: Option<u64>,
 }
 
 fn default_can_device() -> String {
@@ -180,15 +191,17 @@ impl CanChannelParamsConfig {
             retry_interval_ms: self.retry_interval_ms,
             rx_poll_interval_ms: self.rx_poll_interval_ms,
             data_read_interval_ms: self.data_read_interval_ms,
+            frame_timeout_ms: self.frame_timeout_ms,
         }
     }
 }
 
 /// CAN frame data - stack-allocated fixed buffer for up to 8 bytes
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 pub struct CanFrameData {
     data: [u8; 8],
     len: u8,
+    received_at: Instant,
 }
 
 impl CanFrameData {
@@ -197,7 +210,11 @@ impl CanFrameData {
         let mut data = [0u8; 8];
         let len = bytes.len().min(8) as u8;
         data[..len as usize].copy_from_slice(&bytes[..len as usize]);
-        Self { data, len }
+        Self {
+            data,
+            len,
+            received_at: Instant::now(),
+        }
     }
 
     /// Get the data as a slice
@@ -234,8 +251,12 @@ impl CanFrameCache {
     }
 
     /// Get the latest frame data for a CAN-ID
-    pub fn get(&self, can_id: u32) -> Option<&[u8]> {
-        self.frames.get(&can_id).map(|f| f.as_slice())
+    pub fn get(&self, can_id: u32, timeout: Option<Duration>) -> Option<&[u8]> {
+        let frame = self.frames.get(&can_id)?;
+        if timeout.is_some_and(|timeout| frame.received_at.elapsed() >= timeout) {
+            return None;
+        }
+        Some(frame.as_slice())
     }
 
     /// Number of cached CAN-IDs (used by tracing-support diagnostic logging)

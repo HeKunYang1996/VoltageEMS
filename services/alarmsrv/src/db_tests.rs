@@ -284,3 +284,53 @@ async fn alert_overview_counts_episodes_and_ranks_only_devices() {
         [(12, "Battery", 2, 1), (13, "Unnamed device", 1, 0)]
     );
 }
+
+#[tokio::test]
+async fn overview_keeps_deleted_device_names_and_separates_reused_ids() {
+    let pool = pool().await;
+    common::test_utils::schema::init_modsrv_schema(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO instances (instance_id, instance_name, product_name, created_at)
+                 VALUES (12, 'Replacement', 'Battery', '2026-12-01 00:00:00')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        r#"INSERT INTO alert_event (rule_id, rule_snapshot, service_type, channel_id, data_type, point_id,
+                                     device_name, warning_level, event_type, triggered_at)
+           VALUES
+               (1, '{"instance_created_at":"2026-01-01 00:00:00"}', 'inst', 12, 'M', 1, 'Original',
+                1, 'recovery', unixepoch('2026-11-01')),
+               (1, '{}', 'inst', 12, 'M', 1, 'Replacement', 2, 'recovery', unixepoch('2026-12-02')),
+               (2, '{}', 'inst', 14, 'M', 1, 'Removed', 3, 'recovery', unixepoch('2026-12-03'))"#,
+    ).execute(&pool).await.unwrap();
+    let overview = alert_overview(&pool, 0, i64::MAX).await.unwrap();
+    assert_eq!(overview.levels, [1, 1, 1]);
+    let row = |name| {
+        overview
+            .devices
+            .iter()
+            .find(|row| row.name == name)
+            .unwrap()
+    };
+    assert_eq!(row("Original").is_deleted, Some(true));
+    assert_eq!(row("Removed").is_deleted, Some(true));
+    assert_eq!(row("Replacement").is_deleted, Some(false));
+    assert_eq!(row("Original").instance_id, row("Replacement").instance_id);
+    let history = list_events(
+        &pool,
+        &EventQueryParams {
+            service_type: Some("inst".to_owned()),
+            channel_id: Some(12),
+            device_version: Some(row("Original").device_version.clone()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(history.total, 1);
+    assert_eq!(history.list[0].device_name.as_deref(), Some("Original"));
+}

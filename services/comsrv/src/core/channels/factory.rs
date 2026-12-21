@@ -229,16 +229,13 @@ pub fn create_gpio_channel(
 pub fn create_can_channel(
     channel_id: u32,
     can_interface: &str,
+    frame_timeout_ms: Option<u64>,
     points: Vec<CanPoint>,
 ) -> crate::protocols::core::error::Result<Box<dyn ChannelRuntime>> {
     let config = CanConfig {
         can_interface: can_interface.to_string(),
-        bitrate: 250000,
-        connect_timeout_ms: 3000,
-        read_timeout_ms: 3000,
-        retry_interval_ms: 2000,
-        rx_poll_interval_ms: 50,
-        data_read_interval_ms: 1000,
+        frame_timeout_ms,
+        ..CanConfig::default()
     };
 
     let channel_name = format!("can_{}", channel_id);

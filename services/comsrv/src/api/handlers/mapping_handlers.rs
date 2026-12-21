@@ -9,48 +9,14 @@
 
 use crate::api::routes::AppState;
 use crate::dto::{AppError, MappingBatchUpdateResult, MappingUpdateMode, SuccessResponse};
+use crate::utils::deserialize_u32_hex;
 use axum::{
     extract::{Path, Query, State},
     response::Json,
 };
-use serde::{Deserialize, Deserializer};
+use serde::Deserialize;
 use serde_json::json;
 use voltage_rtdb::Rtdb;
-
-/// Deserialize a u32 that may arrive as either a JSON number or a hex string like "0x351".
-fn deserialize_u32_hex<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
-    use serde::de::{self, Visitor};
-    use std::fmt;
-
-    struct U32HexVisitor;
-
-    impl<'de> Visitor<'de> for U32HexVisitor {
-        type Value = u32;
-
-        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            write!(f, "a u32 integer or a hex string like \"0x351\"")
-        }
-
-        fn visit_u64<E: de::Error>(self, v: u64) -> Result<u32, E> {
-            u32::try_from(v).map_err(|_| E::custom(format!("u32 out of range: {v}")))
-        }
-
-        fn visit_i64<E: de::Error>(self, v: i64) -> Result<u32, E> {
-            u32::try_from(v).map_err(|_| E::custom(format!("negative or out-of-range: {v}")))
-        }
-
-        fn visit_str<E: de::Error>(self, s: &str) -> Result<u32, E> {
-            let s = s.trim();
-            if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
-                u32::from_str_radix(hex, 16).map_err(E::custom)
-            } else {
-                s.parse::<u32>().map_err(E::custom)
-            }
-        }
-    }
-
-    deserializer.deserialize_any(U32HexVisitor)
-}
 
 // ============================================================================
 // Validator Structures - Strong typing for runtime validation
@@ -115,8 +81,10 @@ struct CanMappingValidator {
     /// CAN frame ID — accepts either a JSON number (849) or a hex string ("0x351")
     #[serde(deserialize_with = "deserialize_u32_hex")]
     can_id: u32,
-    /// Byte offset within the 8-byte CAN data field (0-7)
-    byte_offset: u8,
+    /// Start bit from the beginning of the data field.
+    start_bit: Option<u8>,
+    /// Optional byte offset instead of start_bit.
+    byte_offset: Option<u8>,
     /// Bit start position within the byte (0-7, LSB=0)
     #[serde(default)]
     bit_position: Option<u8>,
@@ -131,6 +99,7 @@ struct CanMappingValidator {
     /// Offset for linear transformation (default 0.0)
     #[serde(default)]
     offset: Option<f64>,
+    raw_max: Option<u32>,
 }
 
 /// IEC 61850 MMS point mapping validator.
@@ -955,11 +924,30 @@ fn validate_mappings(protocol: &str, mappings: &[crate::dto::PointMappingItem]) 
             "can" => {
                 match serde_json::from_value::<CanMappingValidator>(mapping.protocol_data.clone()) {
                     Ok(validated) => {
-                        // 1. byte_offset range (0-7 for standard CAN 8-byte frame)
-                        if validated.byte_offset > 7 {
+                        if validated.can_id > 0x1FFF_FFFF {
+                            errors.push(format!(
+                                "Point {}: CAN ID exceeds 29 bits",
+                                mapping.point_id
+                            ));
+                        }
+                        if validated.start_bit.is_none() && validated.byte_offset.is_none() {
+                            errors.push(format!(
+                                "Point {}: start_bit or byte_offset is required",
+                                mapping.point_id
+                            ));
+                        }
+                        if validated.start_bit.is_some_and(|bit| bit >= 64) {
+                            errors.push(format!(
+                                "Point {}: start_bit out of range (0-63)",
+                                mapping.point_id
+                            ));
+                        }
+                        if let Some(offset) = validated.byte_offset
+                            && offset > 7
+                        {
                             errors.push(format!(
                                 "Point {}: byte_offset {} out of range (0-7)",
-                                mapping.point_id, validated.byte_offset
+                                mapping.point_id, offset
                             ));
                         }
 
@@ -1086,6 +1074,7 @@ fn validate_mappings(protocol: &str, mappings: &[crate::dto::PointMappingItem]) 
 /// - `bit_length`: number
 /// - `scale`: number
 /// - `offset`: number
+/// - `raw_max`: number (if present)
 /// - `byte_order`: string (unchanged)
 /// - `data_type`: string (unchanged)
 /// - `signed`: boolean (unchanged)
@@ -1136,11 +1125,13 @@ fn normalize_protocol_data(protocol: &str, value: &serde_json::Value) -> serde_j
             "di_do" | "gpio" | "dido" => &["gpio_number"],
             "can" => &[
                 "can_id",
+                "start_bit",
                 "byte_offset",
                 "bit_position",
                 "bit_length",
                 "scale",
                 "offset",
+                "raw_max",
             ],
             "iec61850" => &["ctrl_model"],
             _ => {

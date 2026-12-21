@@ -103,6 +103,7 @@ impl AlertRule {
         device_name: Option<&str>,
         point_name: Option<&str>,
         unit: Option<&str>,
+        instance_created_at: Option<&str>,
     ) -> String {
         serde_json::json!({
             "rule_name": self.rule_name,
@@ -113,6 +114,7 @@ impl AlertRule {
             "device_name": device_name,
             "point_name": point_name,
             "unit": unit,
+            "instance_created_at": instance_created_at,
         })
         .to_string()
     }
@@ -297,6 +299,10 @@ pub struct EventQueryParams {
     /// Unix timestamp (seconds)
     pub start_time: Option<i64>,
     pub end_time: Option<i64>,
+    /// Exclusive end, in Unix seconds, for Overview drill-downs.
+    pub end_time_exclusive: Option<i64>,
+    /// Historical incarnation reported by the Overview ranking for this channel ID.
+    pub device_version: Option<String>,
     /// Page number (1-based; takes priority over skip when set)
     pub page: Option<i64>,
     /// Page size (used with page; takes priority over limit when set)
