@@ -754,7 +754,9 @@ async fn diesel_panel(
             .devices
             .iter()
             .find(|d| d.id == source.id)
-            .expect("source from inventory");
+            .ok_or_else(|| {
+                AppError::internal_error(format!("Generator {} missing from inventory", source.id))
+            })?;
         let state = Measurement::state(device, "Start Stop Status");
         let power = power_point(device, 1);
         if state.is_none() {
