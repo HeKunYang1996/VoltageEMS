@@ -34,16 +34,34 @@ impl<R: Rtdb + 'static> InstanceManager<R> {
             ));
         }
 
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         // Get instance_name for routing table denormalization
         let (instance_name, product_name) = sqlx::query_as::<_, (String, String)>(
             "SELECT instance_name, product_name FROM instances WHERE instance_id = ?",
         )
         .bind(instance_id as i64)
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *tx)
         .await
         .map_err(|e| anyhow!("Instance {} not found: {}", instance_id, e))?;
 
         self.check_measurement_point(&product_name, point_id)?;
+
+        if let (Some(channel), Some(kind), Some(point)) = (
+            request.channel_id,
+            request.four_remote,
+            request.channel_point_id,
+        ) && !common::config_references::channel_point_exists(
+            &mut tx,
+            i64::from(channel),
+            kind,
+            i64::from(point),
+        )
+        .await?
+        {
+            return Err(anyhow!(
+                "Channel point {channel}:{kind}:{point} does not exist"
+            ));
+        }
 
         // UPSERT into measurement_routing
         sqlx::query(
@@ -68,8 +86,9 @@ impl<R: Rtdb + 'static> InstanceManager<R> {
         .bind(request.channel_point_id)
         .bind(point_id)
         .bind(request.enabled)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
 
         // Dynamic Slot Allocation: Add shared_slot reference for C2M routing
         // Only for enabled bound routing (has channel info)
@@ -152,12 +171,30 @@ impl<R: Rtdb + 'static> InstanceManager<R> {
             ));
         }
 
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        if let (Some(channel), Some(kind), Some(point)) = (
+            request.channel_id,
+            request.four_remote,
+            request.channel_point_id,
+        ) && !common::config_references::channel_point_exists(
+            &mut tx,
+            i64::from(channel),
+            kind,
+            i64::from(point),
+        )
+        .await?
+        {
+            return Err(anyhow!(
+                "Channel point {channel}:{kind}:{point} does not exist"
+            ));
+        }
+
         // Get instance_name for routing table denormalization
         let instance_name = sqlx::query_scalar::<_, String>(
             "SELECT instance_name FROM instances WHERE instance_id = ?",
         )
         .bind(instance_id as i64)
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *tx)
         .await
         .map_err(|e| anyhow!("Instance {} not found: {}", instance_id, e))?;
 
@@ -184,8 +221,9 @@ impl<R: Rtdb + 'static> InstanceManager<R> {
         .bind(request.four_remote.map(|fr| fr.as_str()))
         .bind(request.channel_point_id)
         .bind(request.enabled)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
 
         Ok(())
     }
@@ -533,6 +571,9 @@ mod tests {
 
         let pool = SqlitePool::connect(&db_url).await.unwrap();
 
+        common::test_utils::schema::init_comsrv_schema(&pool)
+            .await
+            .unwrap();
         // Use standard modsrv schema
         common::test_utils::schema::init_modsrv_schema(&pool)
             .await
@@ -602,6 +643,21 @@ mod tests {
         .execute(pool)
         .await
         .unwrap();
+        for (table, ids) in [
+            ("telemetry_points", [2, 3, 101]),
+            ("adjustment_points", [2, 3, 201]),
+        ] {
+            for point_id in ids {
+                sqlx::query(&format!(
+                    "INSERT INTO {table} (channel_id, point_id, signal_name) VALUES (?, ?, 'Test point')"
+                ))
+                .bind(channel_id)
+                .bind(point_id)
+                .execute(pool)
+                .await
+                .unwrap();
+            }
+        }
     }
 
     // ========== upsert_measurement_routing tests ==========

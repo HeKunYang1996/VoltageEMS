@@ -45,6 +45,9 @@ pub enum ModSrvError {
     #[error("Instance already exists: {0}")]
     InstanceExists(String),
 
+    #[error("Instance is referenced by saved configuration")]
+    InstanceReferenced(Vec<common::api_types::ConfigReference>),
+
     // ============================================================================
     // Rule Engine Errors
     // ============================================================================
@@ -123,6 +126,7 @@ impl errors::VoltageErrorTrait for ModSrvError {
             // Instance
             Self::InstanceNotFound(_) => "MODSRV_INSTANCE_NOT_FOUND",
             Self::InstanceExists(_) => "MODSRV_INSTANCE_EXISTS",
+            Self::InstanceReferenced(_) => "MODSRV_INSTANCE_REFERENCED",
 
             // Rule Engine
             Self::RuleNotFound(_) => "MODSRV_RULE_NOT_FOUND",
@@ -164,7 +168,9 @@ impl errors::VoltageErrorTrait for ModSrvError {
             Self::InstanceNotFound(_) | Self::RuleNotFound(_) => ErrorCategory::NotFound,
 
             // Conflict
-            Self::InstanceExists(_) | Self::RuleExists(_) => ErrorCategory::Conflict,
+            Self::InstanceExists(_) | Self::InstanceReferenced(_) | Self::RuleExists(_) => {
+                ErrorCategory::Conflict
+            },
 
             // Validation
             Self::InvalidData(_)
@@ -239,6 +245,9 @@ impl From<ModSrvError> for common::AppError {
         use common::{AppError, ErrorInfo};
         use errors::VoltageErrorTrait;
 
+        if let ModSrvError::InstanceReferenced(references) = err {
+            return AppError::referenced_configuration(references);
+        }
         let status = err.http_status();
         let mut error_info = ErrorInfo::new(err.to_string())
             .with_code(status.as_u16())

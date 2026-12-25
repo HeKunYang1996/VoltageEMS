@@ -11,6 +11,8 @@ use crate::protocols::gateway::ChannelRuntime;
 
 #[cfg(feature = "modbus")]
 use crate::protocols::adapters::modbus::{ModbusChannel, ModbusChannelConfig, ReconnectConfig};
+#[cfg(feature = "modbus")]
+use crate::protocols::adapters::modbus_config::{DEFAULT_MAX_BATCH_SIZE, DEFAULT_MAX_GAP};
 
 #[cfg(all(target_os = "linux", feature = "gpio"))]
 use crate::protocols::adapters::gpio::{GpioChannel, GpioChannelConfig, GpioPinConfig};
@@ -31,6 +33,12 @@ pub struct RtuSerialFormat<'a> {
     pub data_bits: u8,
     pub stop_bits: u8,
     pub parity: &'a str,
+}
+
+#[cfg(feature = "modbus")]
+pub(super) struct RtuReadLimits {
+    pub max_batch_size: u16,
+    pub max_gap: u16,
 }
 
 // ============================================================================
@@ -120,6 +128,30 @@ pub fn create_modbus_rtu_channel(
     point_configs: Vec<PointConfig>,
     io_timeout_ms: Option<u64>,
 ) -> Box<dyn ChannelRuntime> {
+    create_modbus_rtu_channel_with_limits(
+        channel_id,
+        device,
+        baud_rate,
+        serial_format,
+        point_configs,
+        io_timeout_ms,
+        RtuReadLimits {
+            max_batch_size: DEFAULT_MAX_BATCH_SIZE,
+            max_gap: DEFAULT_MAX_GAP,
+        },
+    )
+}
+
+#[cfg(feature = "modbus")]
+pub(super) fn create_modbus_rtu_channel_with_limits(
+    channel_id: u32,
+    device: &str,
+    baud_rate: u32,
+    serial_format: RtuSerialFormat<'_>,
+    point_configs: Vec<PointConfig>,
+    io_timeout_ms: Option<u64>,
+    read_limits: RtuReadLimits,
+) -> Box<dyn ChannelRuntime> {
     use std::time::Duration;
 
     let mut config = ModbusChannelConfig::rtu(device, baud_rate)
@@ -129,6 +161,8 @@ pub fn create_modbus_rtu_channel(
             serial_format.parity,
         )
         .with_points(point_configs)
+        .with_max_batch_size(read_limits.max_batch_size)
+        .with_max_gap(read_limits.max_gap)
         .with_reconnect(ReconnectConfig::default());
 
     // Apply custom I/O timeout if provided

@@ -337,19 +337,19 @@ pub async fn get_all_calculated_points(
 }
 
 pub async fn get_calculated_point_by_id(
-    pool: &SqlitePool,
+    db: impl sqlx::SqliteExecutor<'_>,
     point_id: i64,
 ) -> Result<Option<CalculatedPoint>> {
     Ok(
         sqlx::query_as::<_, CalculatedPoint>("SELECT * FROM calculated_points WHERE id = ?")
             .bind(point_id)
-            .fetch_optional(pool)
+            .fetch_optional(db)
             .await?,
     )
 }
 
 pub async fn update_calculated_point(
-    pool: &SqlitePool,
+    db: impl sqlx::SqliteExecutor<'_>,
     point_id: i64,
     name: Option<&str>,
     formula: Option<&str>,
@@ -403,7 +403,7 @@ pub async fn update_calculated_point(
     }
     q = q.bind(point_id);
 
-    let result = q.execute(pool).await?;
+    let result = q.execute(db).await?;
     Ok(result.rows_affected())
 }
 

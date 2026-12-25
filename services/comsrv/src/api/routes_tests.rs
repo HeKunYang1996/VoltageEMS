@@ -3765,3 +3765,136 @@ mod openapi_tests {
         assert!(has_templates_tag, "Missing 'templates' tag in OpenAPI spec");
     }
 }
+
+#[tokio::test]
+async fn referenced_channel_and_points_block_all_deletion_paths() {
+    let (app, pool) = create_template_test_app().await;
+    common::test_utils::schema::init_modsrv_schema(&pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO channels (channel_id, name, protocol) VALUES (9001, 'Guarded', 'modbus_tcp');
+         INSERT INTO telemetry_points (channel_id, point_id, signal_name)
+             VALUES (9001, 1, 'Retained'), (9001, 2, 'Referenced'), (9001, 3, 'Unreferenced');
+         INSERT INTO signal_points (channel_id, point_id, signal_name)
+             VALUES (9001, 2, 'Same ID, different type');
+         INSERT INTO instances (instance_id, instance_name, product_name) VALUES (35, 'Inverter', 'test');
+         INSERT INTO measurement_routing
+             (instance_id, instance_name, measurement_id, channel_id, channel_type, channel_point_id, enabled)
+             VALUES (35, 'Inverter', 5, 9001, 'T', 2, 0);
+         CREATE TRIGGER test_cleanup_route_on_telemetry_delete AFTER DELETE ON telemetry_points
+             BEGIN DELETE FROM measurement_routing
+                 WHERE channel_id = OLD.channel_id AND channel_type = 'T' AND channel_point_id = OLD.point_id;
+             END;",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let response = send_json_request(
+        app.clone(),
+        "POST",
+        "/api/templates",
+        Some(json!({
+            "name": "Retain one point",
+            "protocol": "modbus_tcp",
+            "points_snapshot": { "telemetry": [{ "point_id": 1, "signal_name": "Updated" }] },
+            "mappings_snapshot": {}
+        })),
+    )
+    .await;
+    let template_id = extract_json(response).await["data"]["template_id"]
+        .as_i64()
+        .unwrap();
+    let apply_url = format!("/api/templates/{template_id}/apply/9001");
+
+    for (method, uri, body) in [
+        ("DELETE", "/api/channels/9001", None),
+        ("DELETE", "/api/channels/9001/T/points/2", None),
+        (
+            "POST",
+            "/api/channels/9001/points/batch",
+            Some(json!({
+                "delete": [{ "point_type": "T", "point_id": 3 }, { "point_type": "T", "point_id": 2 }]
+            })),
+        ),
+        (
+            "POST",
+            apply_url.as_str(),
+            Some(json!({ "clear_existing": true })),
+        ),
+    ] {
+        let response = send_json_request(app.clone(), method, uri, body).await;
+        assert_eq!(response.status(), StatusCode::CONFLICT, "{method} {uri}");
+        let response = extract_json(response).await;
+        assert_json_field(
+            &response,
+            "/error/references/0/module",
+            json!("measurement_routing"),
+        );
+        assert_json_field(&response, "/error/references/0/config_id", json!("35"));
+    }
+    let old_points: Vec<String> = sqlx::query_scalar(
+        "SELECT signal_name FROM telemetry_points WHERE channel_id = 9001 ORDER BY point_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(old_points, ["Retained", "Referenced", "Unreferenced"]);
+
+    let response =
+        send_json_request(app.clone(), "DELETE", "/api/channels/9001/S/points/2", None).await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    // Once the route refers to a point retained by the template, apply updates it
+    // in place. Physically re-inserting it would fire the cleanup trigger.
+    sqlx::query("UPDATE measurement_routing SET channel_point_id = 1")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let response = send_json_request(
+        app,
+        "POST",
+        &apply_url,
+        Some(json!({ "clear_existing": true })),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let points: Vec<String> =
+        sqlx::query_scalar("SELECT signal_name FROM telemetry_points WHERE channel_id = 9001")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(points, ["Updated"]);
+    let route: i64 = sqlx::query_scalar("SELECT channel_point_id FROM measurement_routing")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(route, 1);
+}
+
+#[tokio::test]
+async fn batch_with_deletion_rolls_back_when_a_later_edit_fails() {
+    let (app, pool) = create_template_test_app().await;
+    sqlx::raw_sql(
+        "INSERT INTO channels (channel_id, name, protocol) VALUES (9002, 'Batch', 'modbus_tcp');
+         INSERT INTO telemetry_points (channel_id, point_id, signal_name) VALUES (9002, 1, 'Existing');",
+    ).execute(&pool).await.unwrap();
+    let response = send_json_request(
+        app,
+        "POST",
+        "/api/channels/9002/points/batch",
+        Some(json!({
+            "delete": [{ "point_type": "T", "point_id": 1 }],
+            "update": [{ "point_type": "T", "point_id": 2, "data": { "signal_name": "Missing" } }]
+        })),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let point: String =
+        sqlx::query_scalar("SELECT signal_name FROM telemetry_points WHERE channel_id = 9002")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(point, "Existing");
+}

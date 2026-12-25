@@ -132,6 +132,8 @@ pub(crate) struct ChartSourceMeta {
     pub(crate) sample_range: Option<SourceRange>,
     pub(crate) covered_buckets: usize,
     pub(crate) expected_buckets: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) covered_hours: Option<f64>,
 }
 
 #[derive(Clone, Serialize)]
@@ -183,18 +185,6 @@ pub(crate) struct HistoryPoint {
     pub(crate) observed_at: Option<DateTime<Utc>>,
     pub(crate) counter_reset: Option<CounterReset>,
     pub(crate) first_sample_at: Option<DateTime<Utc>>,
-    pub(crate) profile: Option<BucketProfile>,
-}
-
-#[derive(Deserialize)]
-pub(crate) struct BucketProfile {
-    pub(crate) minimum: Option<f64>,
-    pub(crate) minimum_time: Option<DateTime<Utc>>,
-    pub(crate) maximum: Option<f64>,
-    pub(crate) maximum_time: Option<DateTime<Utc>>,
-    pub(crate) covered_seconds: f64,
-    pub(crate) positive_hours: f64,
-    pub(crate) negative_hours: f64,
 }
 
 #[derive(Deserialize)]
@@ -211,6 +201,8 @@ pub(crate) struct HistorySummary {
     pub(crate) maximum: f64,
     pub(crate) maximum_time: DateTime<Utc>,
     pub(crate) average: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) sample_average: Option<f64>,
 }
 
 pub(crate) fn unit_factor(unit: &str, target: &str) -> Option<f64> {

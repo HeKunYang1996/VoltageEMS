@@ -5,6 +5,10 @@
 //! Generic entry point for protocol-specific point table generation.
 //! Currently supports SunSpec (`sunspec_tcp` / `sunspec_rtu`).
 
+#[cfg(feature = "modbus")]
+use crate::api::handlers::deletion_guard::{check_channel_references, existing_channel_points};
+#[cfg(feature = "modbus")]
+use crate::api::handlers::point_handlers::{clear_point_cache, delete_point};
 use crate::api::handlers::point_handlers::{
     trigger_channel_reload_if_needed, validate_channel_exists,
 };
@@ -361,30 +365,25 @@ async fn provision_sunspec<R: Rtdb + 'static>(
         return Err(AppError::bad_request(msg));
     }
 
-    let point_id_start = match req.point_id_start {
-        Some(id) => id,
-        None => next_point_id(&state.sqlite_pool, channel_id).await?,
-    };
-
     let mut tx = state
         .sqlite_pool
-        .begin()
+        .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|e| AppError::internal_error(format!("Transaction start: {e}")))?;
+    validate_channel_exists(&mut *tx, channel_id).await?;
+    let point_id_start = match req.point_id_start {
+        Some(id) => id,
+        None => next_point_id(&mut tx, channel_id).await?,
+    };
 
-    if req.replace_existing {
-        for table in [
-            "telemetry_points",
-            "signal_points",
-            "control_points",
-            "adjustment_points",
-        ] {
-            sqlx::query(&format!("DELETE FROM {table} WHERE channel_id = ?"))
-                .bind(channel_id as i64)
-                .execute(&mut *tx)
-                .await
-                .map_err(|e| AppError::internal_error(format!("Clear {table}: {e}")))?;
-        }
+    let removed = if req.replace_existing {
+        existing_channel_points(&mut tx, channel_id).await?
+    } else {
+        Default::default()
+    };
+    check_channel_references(&mut tx, channel_id, Some(&removed)).await?;
+    for &(kind, point_id) in &removed {
+        delete_point(&mut tx, channel_id, kind, point_id).await?;
     }
 
     let mut point_id = point_id_start;
@@ -413,6 +412,9 @@ async fn provision_sunspec<R: Rtdb + 'static>(
     tx.commit()
         .await
         .map_err(|e| AppError::internal_error(format!("Transaction commit: {e}")))?;
+    for (kind, point_id) in removed {
+        clear_point_cache(state, channel_id, kind, point_id).await;
+    }
 
     let point_id_end = point_id.saturating_sub(1);
     let points_created = expanded.len();
@@ -450,7 +452,7 @@ async fn provision_sunspec<R: Rtdb + 'static>(
 }
 
 #[cfg(feature = "modbus")]
-async fn next_point_id(pool: &sqlx::SqlitePool, channel_id: u32) -> Result<u32, AppError> {
+async fn next_point_id(db: &mut sqlx::SqliteConnection, channel_id: u32) -> Result<u32, AppError> {
     let row: (i64,) = sqlx::query_as(
         "SELECT COALESCE(MAX(point_id), 0) FROM ( \
             SELECT point_id FROM telemetry_points WHERE channel_id = ? \
@@ -463,7 +465,7 @@ async fn next_point_id(pool: &sqlx::SqlitePool, channel_id: u32) -> Result<u32, 
     .bind(channel_id as i64)
     .bind(channel_id as i64)
     .bind(channel_id as i64)
-    .fetch_one(pool)
+    .fetch_one(db)
     .await
     .map_err(|e| AppError::internal_error(format!("Query max point_id: {e}")))?;
 

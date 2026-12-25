@@ -282,7 +282,8 @@ pub async fn update_instance(
             example = json!({
                 "message": "Instance 1 deleted"
             })
-        )
+        ),
+        (status = 409, description = "Instance is referenced by saved configuration")
     ),
     tag = "modsrv"
 )]

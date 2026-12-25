@@ -2,6 +2,7 @@
 
 //! Single-point CRUD handlers (Create, Update, Delete)
 
+use crate::api::handlers::deletion_guard::check_channel_references;
 use crate::api::routes::AppState;
 use crate::core::config::TelemetryPoint;
 use crate::dto::{AppError, SuccessResponse};
@@ -9,6 +10,8 @@ use axum::{
     extract::{Path, Query, State},
     response::Json,
 };
+use sqlx::SqliteConnection;
+use std::collections::HashSet;
 use voltage_model::{KeySpaceConfig, PointType};
 use voltage_rtdb::Rtdb;
 
@@ -471,10 +474,27 @@ pub(super) async fn update_point_handler_inner<R: Rtdb>(
     reload_query: crate::dto::AutoReloadQuery,
     update: PointUpdateRequest,
 ) -> Result<Json<SuccessResponse<PointCrudResult>>, AppError> {
+    validate_channel_exists(&state.sqlite_pool, channel_id).await?;
+    let mut conn = state
+        .sqlite_pool
+        .acquire()
+        .await
+        .map_err(|e| AppError::internal_error(format!("Database connection: {e}")))?;
+    let result = update_point(&mut conn, channel_id, point_type, point_id, &update).await?;
+    drop(conn);
+    trigger_channel_reload_if_needed(channel_id, &state, reload_query.auto_reload).await;
+    Ok(Json(SuccessResponse::new(result)))
+}
+
+pub(super) async fn update_point(
+    db: &mut SqliteConnection,
+    channel_id: u32,
+    point_type: &str,
+    point_id: u32,
+    update: &PointUpdateRequest,
+) -> Result<PointCrudResult, AppError> {
     let point_type_upper = point_type.to_ascii_uppercase();
     let table = point_type_to_table(point_type)?;
-    validate_channel_exists(&state.sqlite_pool, channel_id).await?;
-
     let has_update = update.signal_name.is_some()
         || update.description.is_some()
         || update.unit.is_some()
@@ -511,7 +531,7 @@ pub(super) async fn update_point_handler_inner<R: Rtdb>(
         .bind(update.reverse)
         .bind(channel_id as i64)
         .bind(point_id as i64)
-        .fetch_optional(&state.sqlite_pool)
+        .fetch_optional(db)
         .await
         .map_err(|e| {
             tracing::error!("Update {} point: {}", table, e);
@@ -525,15 +545,14 @@ pub(super) async fn update_point_handler_inner<R: Rtdb>(
         })?;
 
     tracing::debug!("Ch{}:{}:{} updated", channel_id, point_type_upper, point_id);
-    trigger_channel_reload_if_needed(channel_id, &state, reload_query.auto_reload).await;
 
-    Ok(Json(SuccessResponse::new(PointCrudResult {
+    Ok(PointCrudResult {
         channel_id,
         point_type: point_type_upper,
         point_id,
         signal_name,
         message: "Point updated successfully".to_string(),
-    })))
+    })
 }
 
 // ----------------------------------------------------------------------------
@@ -543,11 +562,7 @@ pub(super) async fn update_point_handler_inner<R: Rtdb>(
 /// Delete a point of any type.
 ///
 /// Removes the row from the corresponding `{type}_points` table and clears the
-/// associated `protocol_mappings`. **The corresponding SHM slot becomes idle** (not
-/// immediately reclaimed, to keep `routing_hash` stable and reduce modsrv rebuild
-/// storms). If the point is the target of a M2C routing entry, that route becomes
-/// stale but is not cascade-deleted — orphaned routing entries must be cleaned up
-/// separately.
+/// associated protocol mapping. A saved reference blocks the deletion.
 #[utoipa::path(
     delete,
     path = "/api/channels/{channel_id}/{type}/points/{point_id}",
@@ -560,7 +575,8 @@ pub(super) async fn update_point_handler_inner<R: Rtdb>(
     responses(
         (status = 200, description = "Point deleted", body = PointCrudResult),
         (status = 400, description = "Invalid point type"),
-        (status = 404, description = "Channel or point not found")
+        (status = 404, description = "Channel or point not found"),
+        (status = 409, description = "Point is referenced by saved configuration")
     ),
     tag = "comsrv"
 )]
@@ -571,61 +587,75 @@ pub(super) async fn delete_point_handler_inner<R: Rtdb>(
     state: AppState<R>,
     reload_query: crate::dto::AutoReloadQuery,
 ) -> Result<Json<SuccessResponse<PointCrudResult>>, AppError> {
-    let point_type_upper = point_type.to_ascii_uppercase();
-    let table = point_type_to_table(point_type)?;
-    validate_channel_exists(&state.sqlite_pool, channel_id).await?;
-
-    // Get point info before deletion (for response)
-    let query = format!(
-        "SELECT signal_name FROM {} WHERE channel_id = ? AND point_id = ?",
-        table
-    );
-    let existing: Option<(String,)> = sqlx::query_as(&query)
-        .bind(channel_id as i64)
-        .bind(point_id as i64)
-        .fetch_optional(&state.sqlite_pool)
+    point_type_to_table(point_type)?;
+    let kind = PointType::from_str(point_type)
+        .ok_or_else(|| AppError::bad_request("Invalid point type"))?;
+    let mut tx = state
+        .sqlite_pool
+        .begin_with("BEGIN IMMEDIATE")
         .await
-        .map_err(|e| {
-            tracing::error!("Point check: {}", e);
-            AppError::internal_error("Database operation failed")
-        })?;
-
-    let signal_name = existing
-        .ok_or_else(|| {
-            AppError::not_found(format!(
-                "Point {} (type {}) not found in channel {}",
-                point_id, point_type_upper, channel_id
-            ))
-        })?
-        .0;
-
-    // Delete point
-    let delete_sql = format!(
-        "DELETE FROM {} WHERE channel_id = ? AND point_id = ?",
-        table
-    );
-    sqlx::query(&delete_sql)
-        .bind(channel_id as i64)
-        .bind(point_id as i64)
-        .execute(&state.sqlite_pool)
+        .map_err(|e| AppError::internal_error(format!("Transaction start: {e}")))?;
+    validate_channel_exists(&mut *tx, channel_id).await?;
+    check_channel_references(
+        &mut tx,
+        channel_id,
+        Some(&HashSet::from([(kind, point_id)])),
+    )
+    .await?;
+    let signal_name = delete_point(&mut tx, channel_id, kind, point_id).await?;
+    tx.commit()
         .await
-        .map_err(|e| {
-            tracing::error!("Delete point: {}", e);
-            AppError::internal_error("Failed to delete point")
-        })?;
+        .map_err(|e| AppError::internal_error(format!("Commit point deletion: {e}")))?;
 
-    tracing::debug!("Ch{}:{}:{} deleted", channel_id, point_type_upper, point_id);
+    clear_point_cache(&state, channel_id, kind, point_id).await;
+    trigger_channel_reload_if_needed(channel_id, &state, reload_query.auto_reload).await;
+    Ok(Json(SuccessResponse::new(PointCrudResult {
+        channel_id,
+        point_type: kind.as_str().into(),
+        point_id,
+        signal_name,
+        message: "Point deleted successfully".to_string(),
+    })))
+}
 
+/// Callers hold the write transaction and check references before deleting.
+pub(crate) async fn delete_point(
+    db: &mut SqliteConnection,
+    channel_id: u32,
+    kind: PointType,
+    point_id: u32,
+) -> Result<String, AppError> {
+    let table = point_type_to_table(kind.as_str())?;
+    sqlx::query_scalar(&format!(
+        "DELETE FROM {table} WHERE channel_id = ? AND point_id = ? RETURNING signal_name"
+    ))
+    .bind(channel_id)
+    .bind(point_id)
+    .fetch_optional(db)
+    .await
+    .map_err(|e| AppError::internal_error(format!("Delete point: {e}")))?
+    .ok_or_else(|| {
+        AppError::not_found(format!(
+            "Point {point_id} (type {}) not found in channel {channel_id}",
+            kind.as_str()
+        ))
+    })
+}
+
+pub(crate) async fn clear_point_cache<R: Rtdb>(
+    state: &AppState<R>,
+    channel_id: u32,
+    kind: PointType,
+    point_id: u32,
+) {
     // Clear Redis data for the deleted point. Values, per-point timestamps,
     // and per-point raw values live in three separate hashes (value/ts/raw)
     // sharing the same field name = point_id. The legacy code only deleted
     // from the value hash, leaving stale entries in `:ts` and `:raw`.
-    let pt = PointType::from_str(&point_type_upper)
-        .ok_or_else(|| AppError::internal_error("Invalid point type after validation"))?;
     let keyspace = KeySpaceConfig::production_cached();
-    let value_key = keyspace.channel_key(channel_id, pt);
-    let ts_key = keyspace.channel_ts_key(channel_id, pt);
-    let raw_key = keyspace.channel_raw_key(channel_id, pt);
+    let value_key = keyspace.channel_key(channel_id, kind);
+    let ts_key = keyspace.channel_ts_key(channel_id, kind);
+    let raw_key = keyspace.channel_raw_key(channel_id, kind);
     let field = point_id.to_string();
 
     for key in &[&value_key, &ts_key, &raw_key] {
@@ -645,23 +675,6 @@ pub(super) async fn delete_point_handler_inner<R: Rtdb>(
             },
         }
     }
-
-    tracing::debug!(
-        "Ch{}:{}:{} Redis cleared",
-        channel_id,
-        point_type_upper,
-        point_id
-    );
-
-    trigger_channel_reload_if_needed(channel_id, &state, reload_query.auto_reload).await;
-
-    Ok(Json(SuccessResponse::new(PointCrudResult {
-        channel_id,
-        point_type: point_type_upper,
-        point_id,
-        signal_name,
-        message: "Point deleted successfully".to_string(),
-    })))
 }
 
 // ============================================================================

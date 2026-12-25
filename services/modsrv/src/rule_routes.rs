@@ -595,14 +595,25 @@ pub async fn update_rule<R: Rtdb + Send + Sync + 'static, S: StateStore + 'stati
         // "flow_json = ?, nodes_json = ?" pushes above.
         let columns = voltage_rules::flow_column_values(flow)
             .map_err(|e| ModSrvError::ParseError(e.to_string()))?;
+        let compact: voltage_rules::RuleFlow = serde_json::from_str(&columns.nodes_json)?;
+        crate::instance_references::validate_rule_instances(
+            &mut transaction,
+            crate::instance_references::flow_instances(&compact),
+        )
+        .await?;
         query = query.bind(columns.flow_json);
         query = query.bind(columns.nodes_json);
     }
     if let Some(trig) = &req.trigger_config {
         // Validate by parsing into the strongly-typed enum; reject malformed
         // configs at the API boundary rather than at scheduler load time.
-        let _: TriggerConfig = serde_json::from_value(trig.clone())
+        let trigger: TriggerConfig = serde_json::from_value(trig.clone())
             .map_err(|e| ModSrvError::InvalidRule(format!("Invalid trigger_config: {}", e)))?;
+        crate::instance_references::validate_rule_instances(
+            &mut transaction,
+            crate::instance_references::trigger_instances(&trigger),
+        )
+        .await?;
         let trig_str = serde_json::to_string(trig)
             .map_err(|e| ModSrvError::SerializationError(e.to_string()))?;
         query = query.bind(trig_str);

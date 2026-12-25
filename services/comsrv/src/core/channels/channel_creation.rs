@@ -23,8 +23,10 @@ use voltage_rtdb::Rtdb;
 use crate::core::channels::converters::convert_to_modbus_point_configs;
 #[cfg(feature = "modbus")]
 use crate::core::channels::factory::{
-    RtuSerialFormat, create_modbus_channel, create_modbus_rtu_channel,
+    RtuReadLimits, RtuSerialFormat, create_modbus_channel, create_modbus_rtu_channel_with_limits,
 };
+#[cfg(feature = "modbus")]
+use crate::protocols::adapters::modbus_config::{DEFAULT_MAX_BATCH_SIZE, DEFAULT_MAX_GAP};
 
 #[cfg(all(target_os = "linux", feature = "gpio"))]
 use crate::core::channels::factory::create_gpio_channel;
@@ -423,12 +425,30 @@ impl<R: Rtdb + 'static> ChannelManager<R> {
     ) -> Result<ChannelEntry<R>> {
         debug!("Ch{} creating Modbus RTU channel", channel_id);
 
+        let params = &runtime_config.base.parameters;
+        let max_batch_size = match params.get("max_batch_size") {
+            None => DEFAULT_MAX_BATCH_SIZE,
+            Some(value) => value
+                .as_u64()
+                .filter(|size| (1..=125).contains(size))
+                .map(|size| size as u16)
+                .ok_or_else(|| {
+                    ComSrvError::ConfigError("max_batch_size must be 1 to 125".into())
+                })?,
+        };
+        let max_gap = match params.get("max_gap") {
+            None => DEFAULT_MAX_GAP,
+            Some(value) => value
+                .as_u64()
+                .and_then(|gap| u16::try_from(gap).ok())
+                .ok_or_else(|| ComSrvError::ConfigError("max_gap must be 0 to 65535".into()))?,
+        };
+
         let store = self.create_data_store();
         let point_configs = convert_to_modbus_point_configs(runtime_config);
         store.set_point_configs(channel_id, point_configs.clone());
         store.start_flush_task().await;
 
-        let params = &runtime_config.base.parameters;
         let device = params
             .get("device")
             .and_then(|v| v.as_str())
@@ -470,7 +490,7 @@ impl<R: Rtdb + 'static> ChannelManager<R> {
             debug!("Ch{} using read_timeout_ms: {}ms", channel_id, timeout);
         }
 
-        let mut protocol = create_modbus_rtu_channel(
+        let mut protocol = create_modbus_rtu_channel_with_limits(
             channel_id,
             device,
             baud_rate,
@@ -481,6 +501,10 @@ impl<R: Rtdb + 'static> ChannelManager<R> {
             },
             point_configs,
             io_timeout_ms,
+            RtuReadLimits {
+                max_batch_size,
+                max_gap,
+            },
         );
 
         let log_handler = Self::configure_channel_logging(

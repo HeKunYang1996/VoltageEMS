@@ -98,7 +98,11 @@ pub struct FixedBindings {
     pub environment_instance_id: Option<i64>,
 }
 
-async fn validate_final_topology(state: &AppState, flow: &TopologyFlow) -> Result<(), ModSrvError> {
+async fn validate_final_topology(
+    state: &AppState,
+    db: &mut sqlx::SqliteConnection,
+    flow: &TopologyFlow,
+) -> Result<(), ModSrvError> {
     let mut node_ids = HashSet::new();
     let mut bound_instance_ids = HashSet::new();
     let mut node_products = HashMap::new();
@@ -171,7 +175,7 @@ async fn validate_final_topology(state: &AppState, flow: &TopologyFlow) -> Resul
         let rows: Vec<(i64, String)> = sqlx::query_as(&format!(
             "SELECT instance_id, product_name FROM instances WHERE instance_id IN ({id_list})"
         ))
-        .fetch_all(&state.instance_manager.pool)
+        .fetch_all(db)
         .await
         .map_err(|e| ModSrvError::DatabaseError(e.to_string()))?;
         let actual: HashMap<i64, String> = rows.into_iter().collect();
@@ -468,12 +472,15 @@ pub async fn put_station_topology(
             "station_name must be 'Station'".to_string(),
         ));
     }
-    validate_final_topology(&state, &req.flow_json).await?;
+    let mut tx = state
+        .instance_manager
+        .pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await?;
+    validate_final_topology(&state, &mut tx, &req.flow_json).await?;
 
     let flow_json_str = serde_json::to_string(&req.flow_json)
         .map_err(|e| ModSrvError::SerializationError(e.to_string()))?;
-
-    let pool = &state.instance_manager.pool;
 
     sqlx::query(
         r#"INSERT INTO station_topology (station_id, station_name, description, gateway_id, flow_json, updated_at)
@@ -486,9 +493,10 @@ pub async fn put_station_topology(
                updated_at   = excluded.updated_at"#,
     )
     .bind(&flow_json_str)
-    .execute(pool)
+    .execute(&mut *tx)
     .await
     .map_err(|e| ModSrvError::DatabaseError(e.to_string()))?;
+    tx.commit().await?;
 
     // Return the freshly saved record
     get_station_topology(State(state)).await

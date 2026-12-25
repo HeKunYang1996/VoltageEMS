@@ -1,9 +1,12 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::Duration;
 
+use crate::chart_statistics::{overview_energy::fetch_counters, profile_history::Buckets};
+use crate::statistics_range::{self, Range};
 use axum::http::StatusCode;
 use chrono::{DateTime, TimeDelta, Utc};
 use common::AppError;
+use common::statistics_history::{CounterSource, HistoryCounter};
 use futures::{StreamExt, TryStreamExt, stream};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -50,12 +53,23 @@ pub(crate) struct HistoryChartQuery {
     end_time: DateTime<Utc>,
     time_zone: Option<String>,
     granularity: Option<Granularity>,
+    aggregation: Option<ComparisonAggregation>,
     points: Option<Vec<ComparisonPoint>>,
     instance_id: Option<u32>,
     point_ids: Option<Vec<PointId>>,
 }
 
-#[derive(Deserialize, ToSchema)]
+#[derive(Clone, Copy, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+enum ComparisonAggregation {
+    Max,
+    Min,
+    Last,
+    TimeWeightedMean,
+    Increment,
+}
+
+#[derive(Clone, Copy, Deserialize, ToSchema)]
 #[serde(rename_all = "lowercase")]
 enum Granularity {
     Raw,
@@ -140,6 +154,7 @@ struct ResolvedPoint {
     label: String,
     unit: String,
     factor: f64,
+    daily_counter: bool,
 }
 
 #[derive(Serialize)]
@@ -179,9 +194,12 @@ pub(crate) async fn history_chart(
         ));
     }
     let start = millis(query.start_time);
-    let end = millis(query.end_time);
-    let span = end - start;
-    if span <= TimeDelta::zero() || span > TimeDelta::days(94) {
+    let selected_end = millis(query.end_time);
+    let span = selected_end - start;
+    if span <= TimeDelta::zero() {
+        return Err(invalid_query("History requires a positive time range"));
+    }
+    if chart != HistoryChart::Comparison && span > TimeDelta::days(94) {
         return Err(invalid_query(
             "History requires a positive time range of at most 94 days",
         ));
@@ -220,16 +238,61 @@ pub(crate) async fn history_chart(
         return Err(invalid_query(format!("Select at most {MAX_SERIES} points")));
     }
 
-    let requested = interval_seconds(chart, query.granularity, span.num_milliseconds());
+    let end = if chart == HistoryChart::Comparison {
+        selected_end.min(millis(Utc::now())).max(start)
+    } else {
+        selected_end
+    };
+    let period = if chart == HistoryChart::Comparison {
+        let zone = query
+            .time_zone
+            .as_deref()
+            .unwrap_or("UTC")
+            .parse()
+            .map_err(|_| invalid_query("time_zone must be an IANA time zone"))?;
+        Some((
+            Range { start, end, zone },
+            Range {
+                start,
+                end: selected_end,
+                zone,
+            },
+        ))
+    } else {
+        if query.aggregation.is_some() {
+            return Err(invalid_query(
+                "aggregation is only supported by history.comparison",
+            ));
+        }
+        None
+    };
+    if matches!(query.granularity, Some(Granularity::Raw)) && query.aggregation.is_some() {
+        return Err(invalid_query("aggregation requires bucketed history"));
+    }
+    let requested = match period {
+        Some((_, planned)) if query.granularity.is_none() => {
+            Some(statistics_range::default_bucket_seconds(planned))
+        },
+        _ => interval_seconds(chart, query.granularity, span.num_milliseconds()),
+    };
     let interval = requested.map(|seconds| {
-        // Keep the range intact when a fine granularity would exceed the backend's bucket cap.
-        let buckets = ceil_div(span.num_milliseconds(), seconds * 1_000);
-        seconds * ceil_div(buckets, MAX_POINTS)
+        let buckets = ceil_div((end - start).num_milliseconds(), seconds * 1_000);
+        seconds * ceil_div(buckets.max(1), MAX_POINTS)
     });
-    let aggregation = match (interval, chart) {
-        (None, _) => "raw",
-        (Some(_), HistoryChart::Comparison) => "max",
-        (Some(_), _) => "last",
+    let (aggregation, backend_mode) = match (interval, chart, query.aggregation) {
+        (None, _, _) => ("raw", None),
+        (_, HistoryChart::Comparison, Some(ComparisonAggregation::Min)) => ("min", Some("min")),
+        (_, HistoryChart::Comparison, Some(ComparisonAggregation::Last)) => {
+            ("last", Some("comparison_last"))
+        },
+        (_, HistoryChart::Comparison, Some(ComparisonAggregation::TimeWeightedMean)) => {
+            ("time_weighted_mean", Some("time_weighted_mean"))
+        },
+        (_, HistoryChart::Comparison, Some(ComparisonAggregation::Increment)) => {
+            ("increment", Some("max"))
+        },
+        (_, HistoryChart::Comparison, _) => ("max", Some("max")),
+        _ => ("last", None),
     };
     let points = resolve_points(state, chart, points).await?;
     let mut seen = HashSet::new();
@@ -243,44 +306,104 @@ pub(crate) async fn history_chart(
             start_time: start,
             end_time: end,
             interval_seconds: interval,
-            aggregation: (aggregation == "max").then_some("max"),
+            aggregation: backend_mode,
             limit_per_series: interval.is_none().then_some(MAX_POINTS),
             series: batch.to_vec(),
         })
         .collect();
-    let results: Vec<Vec<HistorySeries>> = tokio::time::timeout(
-        Duration::from_secs(22),
-        stream::iter(batches)
-            .map(|request| {
-                load_history(
-                    &state.homepage_devices.http,
-                    request,
-                    Duration::from_secs(20),
-                )
-            })
-            .buffer_unordered(2)
-            .try_collect(),
-    )
-    .await
-    .map_err(|_| unavailable("Historical data query timed out"))??;
-    let history: HashMap<_, _> = results
+    let results: Vec<Vec<HistorySeries>> = if end == start {
+        Vec::new()
+    } else {
+        tokio::time::timeout(
+            Duration::from_secs(22),
+            stream::iter(batches)
+                .map(|request| {
+                    load_history(
+                        &state.homepage_devices.http,
+                        request,
+                        Duration::from_secs(20),
+                    )
+                })
+                .buffer_unordered(2)
+                .try_collect(),
+        )
+        .await
+        .map_err(|_| unavailable("Historical data query timed out"))??
+    };
+    let mut history: HashMap<_, _> = results
         .into_iter()
         .flatten()
         .map(|series| (series.key.clone(), series))
         .collect();
-    if keys.iter().any(|key| !history.contains_key(key)) {
+    if end > start && keys.iter().any(|key| !history.contains_key(key)) {
         return Err(unavailable("Unexpected historical data response"));
     }
+    let mut display_interval = interval;
+    let mut coarsened = interval != requested;
+    if let (Some((range, planned)), "increment") = (period, aggregation) {
+        if points.iter().any(|point| point.unit != "kWh") {
+            return Err(invalid_query(
+                "Increment mode requires cumulative energy points with kWh-compatible units",
+            ));
+        }
+        let granularity = query.granularity.map(|granularity| match granularity {
+            Granularity::Minute5 => statistics_range::Granularity::Minute5,
+            Granularity::Hour => statistics_range::Granularity::Hour,
+            Granularity::Day => statistics_range::Granularity::Day,
+            Granularity::Raw => unreachable!("raw aggregation validated"),
+        });
+        let buckets = Buckets::new(range, planned, granularity);
+        let counters: Vec<_> = points
+            .iter()
+            .map(|p| {
+                Some(CounterSource {
+                    primary: HistoryCounter {
+                        redis_key: p.key.redis_key.clone(),
+                        point_id: p.key.point_id.clone(),
+                        factor: 1.0,
+                        daily: p.daily_counter,
+                    },
+                    backup: None,
+                })
+            })
+            .collect();
+        let data = fetch_counters(
+            &state.homepage_devices.http,
+            &counters,
+            &buckets.items,
+            range,
+        )
+        .await?;
+        for (point, series) in points.iter().zip(data) {
+            if let Some(history) = history.get_mut(&point.key) {
+                history.data = series
+                    .into_iter()
+                    .zip(&buckets.items)
+                    .map(|(record, bucket)| HistoryPoint {
+                        time: bucket.start,
+                        value: record.value,
+                        observed_at: record.last_seen,
+                        first_sample_at: record.first_seen,
+                        counter_reset: None,
+                    })
+                    .collect();
+            }
+        }
+        display_interval = buckets.interval;
+        coarsened = buckets.coarsened;
+    }
     let display = build_option(chart, start, end, &points, &history, aggregation);
-    let coarsened = interval != requested;
-    let notes = if coarsened {
-        vec![format!(
-            "Interval increased to {} seconds to cover the entire time range",
-            interval.unwrap_or_default()
-        )]
+    let mut notes = if coarsened {
+        vec!["Display buckets widened to cover the entire time range".into()]
     } else {
         Vec::new()
     };
+    if aggregation == "raw" && display.series.iter().any(|series| series.truncated) {
+        notes.push(
+            "Raw samples exceeded the point limit; truncated series may omit original observations"
+                .into(),
+        );
+    }
     Ok(ChartResult {
         chart_key: key,
         option: display.option,
@@ -294,7 +417,7 @@ pub(crate) async fn history_chart(
             generated_at: Utc::now(),
             diagnostics: Default::default(),
             source_range: SourceRange { start, end },
-            interval_seconds: interval,
+            interval_seconds: display_interval,
             aggregation: Some(aggregation),
             series: display.series,
             time_zone: query.time_zone,
@@ -387,6 +510,8 @@ async fn resolve_points(
                 label,
                 unit: unit.to_owned(),
                 factor,
+                daily_counter: definition.name.contains("Daily")
+                    || definition.name.contains("Today"),
             })
         })
         .collect()
@@ -434,6 +559,24 @@ fn build_option(
     let mut series_meta = Vec::new();
     let mut option_series = Vec::new();
     let mut empty = true;
+    let mut timestamps = if chart == HistoryChart::Comparison {
+        history
+            .values()
+            .flat_map(|series| series.data.iter().map(|sample| sample.time))
+            .filter(|&time| time >= start && time < end)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
+    let thinned = timestamps.len() > MAX_POINTS as usize;
+    if thinned {
+        let width = timestamps.len() - 1;
+        timestamps = (0..MAX_POINTS as usize)
+            .map(|i| timestamps[width * i / (MAX_POINTS as usize - 1)])
+            .collect();
+    }
     for (index, point) in points.iter().enumerate() {
         let axis = units
             .iter()
@@ -445,7 +588,29 @@ fn build_option(
         let series = history.get(&point.key);
         let mut data = Vec::new();
         let mut peak_times = Vec::new();
-        if let Some(series) = series {
+        if chart == HistoryChart::Comparison {
+            let lookup: HashMap<_, _> = series
+                .into_iter()
+                .flat_map(|series| &series.data)
+                .map(|sample| (sample.time, sample))
+                .collect();
+            for &time in &timestamps {
+                let sample = lookup.get(&time);
+                let value = sample
+                    .and_then(|sample| sample.value)
+                    .map(|value| value * point.factor)
+                    .filter(|value| value.is_finite());
+                empty &= value.is_none();
+                data.push((time.timestamp_millis(), value));
+                if matches!(aggregation, "max" | "min") {
+                    peak_times.push(
+                        sample
+                            .and_then(|sample| sample.observed_at)
+                            .map(|time| time.timestamp_millis()),
+                    );
+                }
+            }
+        } else if let Some(series) = series {
             for sample in &series.data {
                 let value = sample
                     .value
@@ -453,9 +618,6 @@ fn build_option(
                     .filter(|value| value.is_finite());
                 empty &= value.is_none();
                 data.push((sample.time.timestamp_millis(), value));
-                if aggregation == "max" {
-                    peak_times.push(sample.observed_at.map(|time| time.timestamp_millis()));
-                }
             }
         }
         let truncated = series.is_some_and(|series| series.truncated);
@@ -476,7 +638,7 @@ fn build_option(
             unit: point.unit.clone(),
             peak_times,
             summary,
-            truncated,
+            truncated: truncated || thinned,
         });
         option_series.push(json!({
             "name": point.label, "type": "line", "showSymbol": false,
@@ -521,6 +683,10 @@ fn scale_summary(summary: &HistorySummary, factor: f64) -> Option<HistorySummary
         maximum,
         maximum_time: summary.maximum_time,
         average,
+        sample_average: summary
+            .sample_average
+            .map(|value| value * factor)
+            .filter(|v| v.is_finite()),
     })
 }
 
@@ -564,6 +730,9 @@ fn raw_summary(
         } else {
             first
         },
+        sample_average: Some(
+            values.iter().map(|(_, value)| value).sum::<f64>() / values.len() as f64,
+        ),
     })
 }
 
@@ -611,6 +780,7 @@ mod tests {
                 label: "PV".into(),
                 unit: unit.into(),
                 factor,
+                daily_counter: false,
             },
             ResolvedPoint {
                 key: diesel.clone(),
@@ -619,6 +789,7 @@ mod tests {
                 label: "Diesel".into(),
                 unit: "kW".into(),
                 factor: 1.0,
+                daily_counter: false,
             },
         ];
         let data = HashMap::from([
@@ -643,7 +814,6 @@ mod tests {
                             observed_at: Some(peak_time),
                             counter_reset: None,
                             first_sample_at: None,
-                            profile: None,
                         },
                         HistoryPoint {
                             time: start + TimeDelta::hours(1),
@@ -651,7 +821,6 @@ mod tests {
                             observed_at: None,
                             counter_reset: None,
                             first_sample_at: None,
-                            profile: None,
                         },
                     ],
                     summary: Some(HistorySummary {
@@ -660,6 +829,7 @@ mod tests {
                         maximum: 2500.0,
                         maximum_time: peak_time,
                         average: 2000.0,
+                        sample_average: None,
                     }),
                 },
             ),

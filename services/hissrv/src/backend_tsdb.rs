@@ -161,6 +161,20 @@ impl StorageBackend for TimescaleDbBackend {
             .await
     }
 
+    async fn statistics_profiles(
+        &self,
+        request: &common::statistics_history::ProfileRequest,
+    ) -> anyhow::Result<Vec<common::statistics_history::HistoryProfile>> {
+        self.inner.statistics_profiles(request).await
+    }
+
+    async fn statistics_energy(
+        &self,
+        request: &common::statistics_history::EnergyRequest,
+    ) -> anyhow::Result<Vec<common::statistics_history::HistoryEnergy>> {
+        self.inner.statistics_energy(request).await
+    }
+
     /// TimescaleDB-optimised cleanup: use `drop_chunks` instead of row-level DELETE.
     ///
     /// `drop_chunks` discards entire chunk files atomically, which is orders of

@@ -24,6 +24,7 @@ pub mod api {
         pub mod channel_handlers;
         pub mod channel_management_handlers;
         pub mod control_handlers;
+        pub(crate) mod deletion_guard;
         pub mod health;
         pub mod mapping_handlers;
         pub mod network_handlers;

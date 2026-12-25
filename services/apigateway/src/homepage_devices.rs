@@ -60,6 +60,8 @@ impl HomepageDevices {
             .await?
             .data;
         let load_connections = topology.flow_json.load_connections();
+        let load_meters: HashSet<_> = load_connections.iter().map(|&(meter, _)| meter).collect();
+        let linked_load_meters = topology.flow_json.linked_load_meters(&load_meters);
         let mut seen = HashSet::new();
         let nodes = topology
             .flow_json
@@ -94,8 +96,10 @@ impl HomepageDevices {
             .await;
         Ok(Inventory {
             devices,
-            load_meters: load_connections.iter().map(|&(meter, _)| meter).collect(),
+            load_meters,
             metered_loads: load_connections.iter().map(|&(_, load)| load).collect(),
+            load_connections,
+            linked_load_meters,
         })
     }
 
@@ -168,6 +172,21 @@ struct Edge {
 }
 
 impl Flow {
+    fn linked_load_meters(&self, meters: &HashSet<u32>) -> Vec<(u32, u32)> {
+        let nodes: HashMap<_, _> = self
+            .nodes
+            .iter()
+            .map(|node| (&node.id, node.data.instance_id))
+            .collect();
+        self.edges
+            .iter()
+            .filter_map(|edge| {
+                let (&a, &b) = (nodes.get(&edge.source)?, nodes.get(&edge.target)?);
+                (meters.contains(&a) && meters.contains(&b)).then_some((a, b))
+            })
+            .collect()
+    }
+
     fn load_connections(&self) -> Vec<(u32, u32)> {
         let nodes: HashMap<_, _> = self
             .nodes
@@ -217,6 +236,8 @@ pub(crate) struct Inventory {
     pub(crate) devices: Vec<Device>,
     pub(crate) load_meters: HashSet<u32>,
     pub(crate) metered_loads: HashSet<u32>,
+    pub(crate) load_connections: Vec<(u32, u32)>,
+    pub(crate) linked_load_meters: Vec<(u32, u32)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

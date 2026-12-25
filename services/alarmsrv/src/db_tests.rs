@@ -283,6 +283,24 @@ async fn alert_overview_counts_episodes_and_ranks_only_devices() {
         ranking,
         [(12, "Battery", 2, 1), (13, "Unnamed device", 1, 0)]
     );
+    let filter = |channel_id| EventQueryParams {
+        overview: true,
+        service_type: Some("inst".into()),
+        channel_id: Some(channel_id),
+        device_version: Some("legacy".into()),
+        start_time: Some(100),
+        end_time_exclusive: Some(200),
+        page: Some(1),
+        page_size: Some(20),
+        ..Default::default()
+    };
+    let recovered = list_events(&pool, &filter(12)).await.unwrap();
+    assert_eq!(recovered.total, 2);
+    assert_eq!(recovered.list.len(), 2);
+    let active = list_events(&pool, &filter(13)).await.unwrap();
+    assert_eq!(active.total, 1);
+    assert_eq!(active.list[0].event_type, "trigger");
+    assert!(active.list[0].recovered_at.is_none());
 }
 
 #[tokio::test]

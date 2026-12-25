@@ -63,6 +63,20 @@ pub trait StorageBackend: Send + Sync + 'static {
         interval: Option<IntervalQuery>,
     ) -> anyhow::Result<Vec<SeriesResult>>;
 
+    async fn statistics_profiles(
+        &self,
+        _request: &common::statistics_history::ProfileRequest,
+    ) -> anyhow::Result<Vec<common::statistics_history::HistoryProfile>> {
+        anyhow::bail!("Statistics profiles require PostgreSQL or TimescaleDB history")
+    }
+
+    async fn statistics_energy(
+        &self,
+        _request: &common::statistics_history::EnergyRequest,
+    ) -> anyhow::Result<Vec<common::statistics_history::HistoryEnergy>> {
+        anyhow::bail!("Statistics counters require PostgreSQL or TimescaleDB history")
+    }
+
     /// Delete rows older than `older_than_days`. Returns deleted row count.
     async fn cleanup_old_data(&self, older_than_days: i32) -> anyhow::Result<u64>;
 

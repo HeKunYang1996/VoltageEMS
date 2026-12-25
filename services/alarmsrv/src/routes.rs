@@ -230,8 +230,15 @@ async fn create_rule(
         return bad_request(&msg);
     }
 
+    let mut tx = match state.db.begin_with("BEGIN IMMEDIATE").await {
+        Ok(tx) => tx,
+        Err(e) => {
+            error!("create_rule transaction: {e}");
+            return server_error("Failed to create rule");
+        },
+    };
     // Reject duplicate rule name (case-insensitive)
-    match db::find_rule_by_name(&state.db, &req.rule_name).await {
+    match db::find_rule_by_name(&mut *tx, &req.rule_name).await {
         Ok(Some(existing)) => {
             return (
                 StatusCode::CONFLICT,
@@ -259,7 +266,7 @@ async fn create_rule(
 
     // Reject duplicate point binding: same (service_type, channel_id, data_type, point_id)
     match db::find_rule_by_point(
-        &state.db,
+        &mut *tx,
         &req.service_type,
         req.channel_id,
         &req.data_type,
@@ -276,8 +283,20 @@ async fn create_rule(
         },
     }
 
+    if let Err(response) = check_rule_target(
+        &mut tx,
+        &req.service_type,
+        req.channel_id,
+        &req.data_type,
+        req.point_id,
+    )
+    .await
+    {
+        return response;
+    }
+
     match db::insert_rule(
-        &state.db,
+        &mut *tx,
         &req.service_type,
         req.channel_id,
         &req.data_type,
@@ -292,6 +311,10 @@ async fn create_rule(
     .await
     {
         Ok(id) => {
+            if let Err(e) = tx.commit().await {
+                error!("create_rule commit: {e}");
+                return server_error("Failed to create rule");
+            }
             let rule = match db::get_rule_by_id(&state.db, id).await.ok().flatten() {
                 Some(r) => db::attach_rule_names(&state.db, vec![r]).await.pop(),
                 None => None,
@@ -393,12 +416,16 @@ async fn update_rule_configuration(
             "Invalid operator. Allowed: >, <, >=, <=, ==, !=",
         ));
     }
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(|e| {
+        error!("update_rule transaction: {e}");
+        server_error("Failed to update rule")
+    })?;
     if req.service_type.is_some()
         || req.channel_id.is_some()
         || req.data_type.is_some()
         || req.point_id.is_some()
     {
-        match db::get_rule_by_id(pool, id).await {
+        match db::get_rule_by_id(&mut *tx, id).await {
             Ok(Some(existing)) => {
                 let service_type = req
                     .service_type
@@ -411,7 +438,7 @@ async fn update_rule_configuration(
                     return Err(bad_request(&msg));
                 }
                 match db::find_rule_by_point(
-                    pool,
+                    &mut *tx,
                     service_type,
                     channel_id,
                     data_type,
@@ -427,6 +454,17 @@ async fn update_rule_configuration(
                         return Err(server_error("Failed to update rule"));
                     },
                 }
+                if (service_type, channel_id, data_type, point_id)
+                    != (
+                        existing.service_type.as_str(),
+                        existing.channel_id,
+                        existing.data_type.as_str(),
+                        existing.point_id,
+                    )
+                {
+                    check_rule_target(&mut tx, service_type, channel_id, data_type, point_id)
+                        .await?;
+                }
             },
             Ok(None) => return Err(not_found("Rule not found")),
             Err(e) => {
@@ -438,7 +476,7 @@ async fn update_rule_configuration(
 
     // If renaming, ensure the new name does not clash with another rule
     if let Some(ref new_name) = req.rule_name {
-        match db::find_rule_by_name(pool, new_name).await {
+        match db::find_rule_by_name(&mut *tx, new_name).await {
             Ok(Some(existing)) if existing.id != id => {
                 return Err((
                     StatusCode::CONFLICT,
@@ -461,8 +499,8 @@ async fn update_rule_configuration(
         }
     }
 
-    db::update_rule(
-        pool,
+    let updated = db::update_rule(
+        &mut *tx,
         id,
         req.service_type.as_deref(),
         req.channel_id,
@@ -479,7 +517,36 @@ async fn update_rule_configuration(
     .map_err(|e| {
         error!("update_rule: {}", e);
         server_error("Failed to update rule")
-    })
+    })?;
+    tx.commit().await.map_err(|e| {
+        error!("update_rule commit: {e}");
+        server_error("Failed to update rule")
+    })?;
+    Ok(updated)
+}
+
+async fn check_rule_target(
+    db: &mut sqlx::SqliteConnection,
+    service: &str,
+    channel: i64,
+    kind: &str,
+    point: i64,
+) -> Result<(), Response> {
+    match common::config_references::binding_target_exists(db, service, channel, kind, point).await
+    {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(common::AppError::bad_request(format!(
+            "Alarm rule target {service}:{channel}:{kind}:{point} does not exist"
+        ))
+        .into_response()),
+        Err(e) => {
+            error!("Alarm rule target validation: {e}");
+            Err(
+                common::AppError::internal_error("Failed to check alarm rule target")
+                    .into_response(),
+            )
+        },
+    }
 }
 
 // Preserve the existing create-rule conflict response for both write paths.
@@ -919,11 +986,9 @@ async fn alert_overview(
     State(state): State<Arc<AppState>>,
     Query(query): Query<AlertOverviewQuery>,
 ) -> Result<Json<common::SuccessResponse<db::AlertOverview>>, common::AppError> {
-    if query.end_time <= query.start_time
-        || query.end_time.saturating_sub(query.start_time) > 94 * 86_400
-    {
+    if query.end_time <= query.start_time {
         return Err(common::AppError::bad_request(
-            "Expected a positive time range of at most 94 days",
+            "Expected a positive time range",
         ));
     }
     db::alert_overview(&state.db, query.start_time, query.end_time)
@@ -1120,6 +1185,16 @@ mod tests {
             .await
             .unwrap();
         db::create_tables(&pool).await.unwrap();
+        common::test_utils::schema::init_modsrv_schema(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO instances (instance_id, instance_name, product_name)
+             VALUES (4, 'Battery', 'Battery'), (5, 'Other', 'Battery')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
         pool
     }
 

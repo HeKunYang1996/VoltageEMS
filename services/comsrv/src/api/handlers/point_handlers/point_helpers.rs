@@ -184,13 +184,13 @@ pub(super) async fn fetch_grouped_points(
 
 /// Validate that a channel exists
 pub(crate) async fn validate_channel_exists(
-    pool: &sqlx::SqlitePool,
+    db: impl sqlx::SqliteExecutor<'_>,
     channel_id: u32,
 ) -> Result<(), AppError> {
     let exists: Option<(i64,)> =
         sqlx::query_as("SELECT channel_id FROM channels WHERE channel_id = ?")
             .bind(channel_id as i64)
-            .fetch_optional(pool)
+            .fetch_optional(db)
             .await
             .map_err(|e| {
                 tracing::error!("Ch check: {}", e);

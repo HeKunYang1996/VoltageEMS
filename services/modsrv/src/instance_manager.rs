@@ -1026,96 +1026,24 @@ impl<R: Rtdb + 'static> InstanceManager<R> {
         Ok((measurement_routings, action_routings))
     }
 
-    /// Collect all descendant instance IDs (BFS), returning them in leaf-first order
-    ///
-    /// Used for cascade delete: descendants must be deleted before the parent.
-    async fn collect_descendants(&self, instance_id: u32) -> Result<Vec<u32>> {
-        let mut all = Vec::new();
-        let mut queue = vec![instance_id];
-        while let Some(parent) = queue.pop() {
-            let children: Vec<(u32,)> =
-                sqlx::query_as("SELECT instance_id FROM instances WHERE parent_id = ?")
-                    .bind(parent as i64)
-                    .fetch_all(&self.pool)
-                    .await?;
-            for (child_id,) in children {
-                all.push(child_id);
-                queue.push(child_id);
-            }
-        }
-        all.reverse(); // Leaf nodes first, parent nodes last
-        Ok(all)
-    }
-
-    /// Delete a single instance by ID (internal — no cascade)
-    ///
-    /// Handles SQLite deletion, Redis cleanup, and dynamic slot deallocation.
-    async fn delete_single_instance(&self, instance_id: u32) -> Result<(), ModSrvError> {
-        // 1. Query instance_name before deletion (needed for Redis cleanup and logging)
+    /// Delete one instance after checking all saved references under the write lock.
+    pub async fn delete_instance(&self, instance_id: u32) -> Result<(), ModSrvError> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let instance_name: String =
             sqlx::query_scalar("SELECT instance_name FROM instances WHERE instance_id = ?")
-                .bind(instance_id as i64)
-                .fetch_one(&self.pool)
-                .await
-                .map_err(|_| ModSrvError::InstanceNotFound(instance_id.to_string()))?;
+                .bind(instance_id)
+                .fetch_optional(&mut *tx)
+                .await?
+                .ok_or_else(|| ModSrvError::InstanceNotFound(instance_id.to_string()))?;
 
-        // 2. Begin transaction for atomic deletion
-        let mut tx = match self.pool.begin().await {
-            Ok(tx) => tx,
-            Err(e) => {
-                error!(
-                    "Failed to begin transaction for deleting instance {} ({}): {}",
-                    instance_id, instance_name, e
-                );
-                return Err(ModSrvError::DatabaseError(format!(
-                    "Transaction failed: {}",
-                    e
-                )));
-            },
-        };
+        crate::instance_references::check_instance_references(&mut tx, instance_id).await?;
 
-        // 3. Delete from SQLite within transaction (cascade will handle point routings)
-        let result = sqlx::query("DELETE FROM instances WHERE instance_id = ?")
-            .bind(instance_id as i64)
+        // The instance owns its point properties, enums and routing rows.
+        sqlx::query("DELETE FROM instances WHERE instance_id = ?")
+            .bind(instance_id)
             .execute(&mut *tx)
-            .await;
-
-        match result {
-            Ok(res) => {
-                if res.rows_affected() == 0 {
-                    // Rollback transaction
-                    if let Err(rb_err) = tx.rollback().await {
-                        error!("Transaction rollback failed: {}", rb_err);
-                    }
-                    return Err(ModSrvError::InstanceNotFound(instance_id.to_string()));
-                }
-            },
-            Err(e) => {
-                error!(
-                    "Failed to delete instance {} ({}) from SQLite: {}",
-                    instance_id, instance_name, e
-                );
-                if let Err(rb_err) = tx.rollback().await {
-                    error!("Transaction rollback failed: {}", rb_err);
-                }
-                return Err(ModSrvError::DatabaseError(format!(
-                    "Failed to delete instance: {}",
-                    e
-                )));
-            },
-        }
-
-        // 4. Commit transaction first (ensure database persistence)
-        if let Err(e) = tx.commit().await {
-            error!(
-                "Failed to commit transaction for deleting instance {} ({}): {}",
-                instance_id, instance_name, e
-            );
-            return Err(ModSrvError::DatabaseError(format!(
-                "Transaction commit failed: {}",
-                e
-            )));
-        }
+            .await?;
+        tx.commit().await?;
 
         // 5. Best effort remove from Redis (after commit, allow failure)
         match self
@@ -1142,46 +1070,15 @@ impl<R: Rtdb + 'static> InstanceManager<R> {
         // 7. Remove from name cache
         self.remove_from_name_cache(&instance_name);
 
+        if let Err(e) = self.refresh_routing().await {
+            warn!(instance_id, %e, "Instance deleted, but routing cache refresh failed");
+        }
+
         info!(
             "Successfully deleted instance: {} ({})",
             instance_id, instance_name
         );
         Ok(())
-    }
-
-    /// Delete an instance by ID with cascade delete of all descendants
-    ///
-    /// Collects all descendant instances (children, grandchildren, etc.),
-    /// deletes them leaf-first to ensure proper Redis cleanup for each,
-    /// then deletes the target instance itself.
-    pub async fn delete_instance(&self, instance_id: u32) -> Result<(), ModSrvError> {
-        // 1. Collect all descendants (leaf-first order)
-        let descendants = self
-            .collect_descendants(instance_id)
-            .await
-            .map_err(|e| ModSrvError::DatabaseError(e.to_string()))?;
-
-        if !descendants.is_empty() {
-            info!(
-                "Cascade delete: instance {} has {} descendants",
-                instance_id,
-                descendants.len()
-            );
-        }
-
-        // 2. Delete descendants leaf-first (each goes through full cleanup)
-        for desc_id in &descendants {
-            if let Err(e) = self.delete_single_instance(*desc_id).await {
-                warn!(
-                    "Failed to cascade-delete descendant instance {}: {}",
-                    desc_id, e
-                );
-                // Continue deleting other descendants
-            }
-        }
-
-        // 3. Delete the target instance itself
-        self.delete_single_instance(instance_id).await
     }
 
     // ============================================================================

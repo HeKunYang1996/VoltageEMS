@@ -7,7 +7,7 @@
 use chrono::{DateTime, Utc};
 use regex::Regex;
 use tracing::{debug, warn};
-use voltage_rtdb::Rtdb;
+use voltage_rtdb::{KeySpaceConfig, Rtdb};
 
 use crate::models::{DataPoint, PatternEntry, ServiceConfig};
 
@@ -65,6 +65,11 @@ pub async fn collect_patterns<R: Rtdb>(
             // Extract timestamp from the hash if present.
             let time = extract_timestamp(&fields).unwrap_or_else(Utc::now);
 
+            let timestamps = rtdb
+                .hash_get_all(&KeySpaceConfig::point_timestamp_key(&key))
+                .await
+                .unwrap_or_default();
+
             for (field, raw_bytes) in &fields {
                 // Skip internal/meta fields
                 if field.starts_with('_') {
@@ -96,6 +101,14 @@ pub async fn collect_patterns<R: Rtdb>(
 
                 all_points.push(DataPoint {
                     time,
+                    source_time: timestamps
+                        .get(field)
+                        .and_then(|bytes| {
+                            let millis = std::str::from_utf8(bytes).ok()?.parse::<i64>().ok()?;
+                            (millis > 0).then_some(())?;
+                            DateTime::<Utc>::from_timestamp_millis(millis)
+                        })
+                        .filter(|source_time| *source_time <= time + chrono::TimeDelta::seconds(5)),
                     redis_key: key.clone(),
                     point_id: field.clone(),
                     value,

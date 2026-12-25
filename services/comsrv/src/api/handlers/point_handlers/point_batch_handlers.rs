@@ -2,16 +2,22 @@
 
 //! Batch point operations handler (create, update, delete in bulk)
 
+use crate::api::handlers::deletion_guard::check_channel_references;
 use crate::api::routes::AppState;
 use crate::dto::{AppError, SuccessResponse};
 use axum::{
     extract::{Path, Query, State},
     response::Json,
 };
+use sqlx::SqliteConnection;
+use std::collections::HashSet;
+use voltage_model::PointType;
 use voltage_rtdb::Rtdb;
 
-use super::point_crud_handlers::{delete_point_handler_inner, update_point_handler_inner};
-use super::point_helpers::{trigger_channel_reload_if_needed, validate_channel_exists};
+use super::point_crud_handlers::{clear_point_cache, delete_point, update_point};
+use super::point_helpers::{
+    point_type_to_table, trigger_channel_reload_if_needed, validate_channel_exists,
+};
 use super::point_types::*;
 
 // ============================================================================
@@ -21,8 +27,8 @@ use super::point_types::*;
 /// Batch point operations (create, update, delete)
 ///
 /// Process multiple point operations in a single request. Supports creating,
-/// updating, and deleting points of any type (T/S/C/A). Operations are processed
-/// independently - a single failure does not affect other operations.
+/// updating, and deleting points of any type (T/S/C/A). A batch with deletions
+/// is atomic. Create/update-only batches retain per-operation results.
 #[utoipa::path(
     post,
     path = "/api/channels/{channel_id}/points/batch",
@@ -194,8 +200,8 @@ use super::point_types::*;
             example = json!({
                 "success": true,
                 "data": {
-                    "total_operations": 4,
-                    "succeeded": 3,
+                    "total_operations": 3,
+                    "succeeded": 2,
                     "failed": 1,
                     "operation_stats": {
                         "create": {
@@ -209,8 +215,8 @@ use super::point_types::*;
                             "failed": 0
                         },
                         "delete": {
-                            "total": 1,
-                            "succeeded": 1,
+                            "total": 0,
+                            "succeeded": 0,
                             "failed": 0
                         }
                     },
@@ -226,8 +232,9 @@ use super::point_types::*;
                 }
             })
         ),
-        (status = 400, description = "Invalid request (empty operations)"),
-        (status = 404, description = "Channel not found")
+        (status = 400, description = "Invalid request or an operation in a batch with deletions failed"),
+        (status = 404, description = "Channel or a point to delete was not found"),
+        (status = 409, description = "A point to delete is referenced by saved configuration", body = common::ErrorResponse)
     ),
     tag = "comsrv"
 )]
@@ -247,8 +254,28 @@ pub async fn batch_point_operations_handler<R: Rtdb>(
         ));
     }
 
-    // Validate channel exists (fail fast for invalid channel)
-    validate_channel_exists(&state.sqlite_pool, channel_id).await?;
+    let deletions: Vec<_> = request
+        .delete
+        .iter()
+        .map(|item| {
+            point_type_to_table(&item.point_type)?;
+            let kind = PointType::from_str(&item.point_type)
+                .ok_or_else(|| AppError::bad_request("Invalid point type"))?;
+            Ok((kind, item.point_id))
+        })
+        .collect::<Result<_, AppError>>()?;
+    let mut tx = state
+        .sqlite_pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|e| AppError::internal_error(format!("Transaction start: {e}")))?;
+    validate_channel_exists(&mut *tx, channel_id).await?;
+    check_channel_references(
+        &mut tx,
+        channel_id,
+        Some(&deletions.iter().copied().collect::<HashSet<_>>()),
+    )
+    .await?;
 
     // Initialize statistics
     let mut create_stat = OperationStat::default();
@@ -260,26 +287,16 @@ pub async fn batch_point_operations_handler<R: Rtdb>(
     // This order prevents ID conflicts when replacing a point (delete old, create new)
 
     // 1. Process DELETE operations first (free up IDs for potential re-creation)
-    delete_stat.total = request.delete.len();
-    for item in request.delete {
-        match process_delete_operation(channel_id, &item, &state).await {
-            Ok(_) => delete_stat.succeeded += 1,
-            Err(e) => {
-                delete_stat.failed += 1;
-                errors.push(PointBatchError {
-                    operation: "delete".to_string(),
-                    point_type: item.point_type.to_uppercase(),
-                    point_id: item.point_id,
-                    error: e.to_string(),
-                });
-            },
-        }
+    delete_stat.total = deletions.len();
+    for &(kind, point_id) in &deletions {
+        delete_point(&mut tx, channel_id, kind, point_id).await?;
+        delete_stat.succeeded += 1;
     }
 
     // 2. Process CREATE operations (can now use IDs freed by deletions)
     create_stat.total = request.create.len();
     for item in request.create {
-        match process_create_operation(channel_id, &item, &state).await {
+        match process_create_operation(channel_id, &item, &mut tx).await {
             Ok(_) => create_stat.succeeded += 1,
             Err(e) => {
                 create_stat.failed += 1;
@@ -296,7 +313,15 @@ pub async fn batch_point_operations_handler<R: Rtdb>(
     // 3. Process UPDATE operations last (may reference newly created points)
     update_stat.total = request.update.len();
     for item in request.update {
-        match process_update_operation(channel_id, &item, &state).await {
+        match update_point(
+            &mut tx,
+            channel_id,
+            &item.point_type,
+            item.point_id,
+            &item.data,
+        )
+        .await
+        {
             Ok(_) => update_stat.succeeded += 1,
             Err(e) => {
                 update_stat.failed += 1;
@@ -304,10 +329,25 @@ pub async fn batch_point_operations_handler<R: Rtdb>(
                     operation: "update".to_string(),
                     point_type: item.point_type.to_uppercase(),
                     point_id: item.point_id,
-                    error: e.to_string(),
+                    error: e.error.message,
                 });
             },
         }
+    }
+
+    if !deletions.is_empty() && !errors.is_empty() {
+        let mut error = AppError::bad_request("Point batch failed. No changes were saved.");
+        for item in errors {
+            let field = format!("{}.{}.{}", item.operation, item.point_type, item.point_id);
+            error.error = error.error.add_field_error(field, item.error);
+        }
+        return Err(error);
+    }
+    tx.commit()
+        .await
+        .map_err(|e| AppError::internal_error(format!("Commit point batch: {e}")))?;
+    for (kind, point_id) in deletions {
+        clear_point_cache(&state, channel_id, kind, point_id).await;
     }
 
     let total_operations = create_stat.total + update_stat.total + delete_stat.total;
@@ -343,10 +383,10 @@ pub async fn batch_point_operations_handler<R: Rtdb>(
 
 // ----------------------------------------------------------------------------
 /// Process single create operation
-async fn process_create_operation<R: Rtdb>(
+async fn process_create_operation(
     channel_id: u32,
     item: &PointBatchCreateItem,
-    state: &AppState<R>,
+    db: &mut SqliteConnection,
 ) -> Result<(), String> {
     use crate::core::config::{AdjustmentPoint, ControlPoint, SignalPoint, TelemetryPoint};
 
@@ -367,7 +407,7 @@ async fn process_create_operation<R: Rtdb>(
         ))
         .bind(channel_id as i64)
         .bind(item.point_id as i64)
-        .fetch_optional(&state.sqlite_pool)
+        .fetch_optional(&mut *db)
         .await
         .map_err(|e| format!("Database error: {}", e))?;
 
@@ -449,7 +489,7 @@ async fn process_create_operation<R: Rtdb>(
                 .bind(point.reverse)
                 .bind(&point.base.description)
                 .bind(&protocol_mapping_json)
-                .execute(&state.sqlite_pool)
+                .execute(&mut *db)
                 .await
                 .map_err(|e| format!("Failed to insert: {}", e))?;
         },
@@ -492,7 +532,7 @@ async fn process_create_operation<R: Rtdb>(
                 .bind(point.reverse)
                 .bind(&point.base.description)
                 .bind(&protocol_mapping_json)
-                .execute(&state.sqlite_pool)
+                .execute(&mut *db)
                 .await
                 .map_err(|e| format!("Failed to insert: {}", e))?;
         },
@@ -546,7 +586,7 @@ async fn process_create_operation<R: Rtdb>(
                 .bind("bool") // data_type: default for control points
                 .bind(&point.base.description)
                 .bind(&protocol_mapping_json)
-                .execute(&state.sqlite_pool)
+                .execute(&mut *db)
                 .await
                 .map_err(|e| format!("Failed to insert: {}", e))?;
         },
@@ -604,7 +644,7 @@ async fn process_create_operation<R: Rtdb>(
                 .bind(&point.data_type)
                 .bind(&point.base.description)
                 .bind(&protocol_mapping_json)
-                .execute(&state.sqlite_pool)
+                .execute(&mut *db)
                 .await
                 .map_err(|e| format!("Failed to insert: {}", e))?;
         },
@@ -617,47 +657,4 @@ async fn process_create_operation<R: Rtdb>(
     }
 
     Ok(())
-}
-
-/// Process single update operation (reuse existing handler logic)
-async fn process_update_operation<R: Rtdb>(
-    channel_id: u32,
-    item: &PointBatchUpdateItem,
-    state: &AppState<R>,
-) -> Result<(), String> {
-    // Reuse the existing update_point_handler_inner logic
-    // Note: Batch operations always trigger auto-reload at the end
-    let reload_query = crate::dto::AutoReloadQuery { auto_reload: false };
-    update_point_handler_inner(
-        channel_id,
-        &item.point_type,
-        item.point_id,
-        state.clone(),
-        reload_query,
-        item.data.clone(),
-    )
-    .await
-    .map(|_| ())
-    .map_err(|e| format!("{:?}", e))
-}
-
-/// Process single delete operation (reuse existing handler logic)
-async fn process_delete_operation<R: Rtdb>(
-    channel_id: u32,
-    item: &PointBatchDeleteItem,
-    state: &AppState<R>,
-) -> Result<(), String> {
-    // Reuse the existing delete_point_handler_inner logic
-    // Note: Batch operations always trigger auto-reload at the end
-    let reload_query = crate::dto::AutoReloadQuery { auto_reload: false };
-    delete_point_handler_inner(
-        channel_id,
-        &item.point_type,
-        item.point_id,
-        state.clone(),
-        reload_query,
-    )
-    .await
-    .map(|_| ())
-    .map_err(|e| format!("{:?}", e))
 }

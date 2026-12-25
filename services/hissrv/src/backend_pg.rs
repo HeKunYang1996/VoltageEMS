@@ -59,11 +59,16 @@ impl StorageBackend for PostgresBackend {
                 redis_key    TEXT NOT NULL,
                 point_id     TEXT NOT NULL,
                 value        DOUBLE PRECISION,
-                string_value TEXT
+                string_value TEXT,
+                source_time  TIMESTAMPTZ
             )",
         )
         .execute(&self.pool)
         .await?;
+
+        sqlx::query("ALTER TABLE history ADD COLUMN IF NOT EXISTS source_time TIMESTAMPTZ")
+            .execute(&self.pool)
+            .await?;
 
         sqlx::query(
             "CREATE INDEX IF NOT EXISTS idx_history_key_point_time
@@ -90,19 +95,21 @@ impl StorageBackend for PostgresBackend {
         let len = points.len();
 
         let times: Vec<DateTime<Utc>> = points.iter().map(|p| p.time).collect();
+        let source_times: Vec<_> = points.iter().map(|p| p.source_time).collect();
         let keys: Vec<&str> = points.iter().map(|p| p.redis_key.as_str()).collect();
         let pids: Vec<&str> = points.iter().map(|p| p.point_id.as_str()).collect();
         let values: Vec<Option<f64>> = points.iter().map(|p| p.value).collect();
         let svalues: Vec<Option<&str>> = points.iter().map(|p| p.string_value.as_deref()).collect();
 
         sqlx::query(
-            "INSERT INTO history (time, redis_key, point_id, value, string_value)
+            "INSERT INTO history (time, redis_key, point_id, value, string_value, source_time)
              SELECT * FROM UNNEST(
                  $1::TIMESTAMPTZ[],
                  $2::TEXT[],
                  $3::TEXT[],
                  $4::FLOAT8[],
-                 $5::TEXT[]
+                 $5::TEXT[],
+                 $6::TIMESTAMPTZ[]
              )",
         )
         .bind(times)
@@ -110,6 +117,7 @@ impl StorageBackend for PostgresBackend {
         .bind(pids)
         .bind(values)
         .bind(svalues)
+        .bind(source_times)
         .execute(&self.pool)
         .await?;
 
@@ -294,7 +302,14 @@ impl StorageBackend for PostgresBackend {
             })
             .transpose()?;
         let sql = match interval.map(|interval| interval.aggregation) {
-            Some(IntervalAggregation::Max) => include_str!("peak_query.sql"),
+            Some(
+                IntervalAggregation::Max
+                | IntervalAggregation::Min
+                | IntervalAggregation::ComparisonLast
+                | IntervalAggregation::TimeWeightedMean,
+            ) => {
+                include_str!("peak_query.sql")
+            },
             Some(IntervalAggregation::Last) => include_str!("interval_query.sql"),
             Some(IntervalAggregation::Counter) => include_str!("counter_query.sql"),
             Some(IntervalAggregation::Profile | IntervalAggregation::SocProfile) => {
@@ -313,6 +328,10 @@ impl StorageBackend for PostgresBackend {
             None => query,
         };
         let query = match interval.map(|i| i.aggregation) {
+            Some(IntervalAggregation::Max) => query.bind("max"),
+            Some(IntervalAggregation::Min) => query.bind("min"),
+            Some(IntervalAggregation::ComparisonLast) => query.bind("last"),
+            Some(IntervalAggregation::TimeWeightedMean) => query.bind("time_weighted_mean"),
             Some(IntervalAggregation::Profile) => query.bind(false),
             Some(IntervalAggregation::SocProfile) => query.bind(true),
             _ => query,
@@ -350,6 +369,35 @@ impl StorageBackend for PostgresBackend {
             .collect();
 
         Ok(results)
+    }
+
+    async fn statistics_profiles(
+        &self,
+        request: &common::statistics_history::ProfileRequest,
+    ) -> anyhow::Result<Vec<common::statistics_history::HistoryProfile>> {
+        let rows =
+            sqlx::query_scalar::<_, sqlx::types::Json<_>>(include_str!("statistics_profile.sql"))
+                .bind(sqlx::types::Json(&request.groups))
+                .bind(sqlx::types::Json(&request.buckets))
+                .bind(i64::from(request.max_age_seconds))
+                .fetch_all(&self.pool)
+                .await?;
+        Ok(rows.into_iter().map(|row| row.0).collect())
+    }
+
+    async fn statistics_energy(
+        &self,
+        request: &common::statistics_history::EnergyRequest,
+    ) -> anyhow::Result<Vec<common::statistics_history::HistoryEnergy>> {
+        let rows =
+            sqlx::query_scalar::<_, sqlx::types::Json<_>>(include_str!("statistics_energy.sql"))
+                .bind(sqlx::types::Json(&request.sources))
+                .bind(sqlx::types::Json(&request.buckets))
+                .bind(&request.time_zone)
+                .bind(request.query_end)
+                .fetch_all(&self.pool)
+                .await?;
+        Ok(rows.into_iter().map(|row| row.0).collect())
     }
 
     async fn cleanup_old_data(&self, older_than_days: i32) -> anyhow::Result<u64> {

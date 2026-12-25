@@ -88,6 +88,37 @@ impl Measurement {
         })
     }
 
+    pub(crate) fn state(device: &Device, name: &str) -> Option<Self> {
+        let point = device
+            .points
+            .as_ref()?
+            .measurements
+            .iter()
+            .find(|point| point.name.eq_ignore_ascii_case(name) && point.is_enum())?;
+        Some(Self {
+            key: SeriesKey {
+                redis_key: KeySpaceConfig::production_cached().instance_measurement_key(device.id),
+                point_id: point.id.to_string(),
+            },
+            factor: 1.0,
+            daily: false,
+            name: point.name.clone(),
+        })
+    }
+
+    pub(crate) fn profile_point(
+        &self,
+        factor: f64,
+        state: bool,
+    ) -> common::statistics_history::ProfilePoint {
+        common::statistics_history::ProfilePoint {
+            redis_key: self.key.redis_key.clone(),
+            point_id: self.key.point_id.clone(),
+            factor: self.factor * factor,
+            state,
+        }
+    }
+
     pub(crate) fn value(&self, value: f64) -> Option<f64> {
         let value = value * self.factor;
         value.is_finite().then_some(value)
@@ -99,23 +130,17 @@ pub(crate) struct EnergySource {
     pub(crate) metric: Metric,
     pub(crate) boundary: &'static str,
     pub(crate) point: Option<Measurement>,
-    pub(crate) definitions_available: bool,
-    pub(crate) max_power: Option<f64>,
-    pub(crate) fuel_rate: Option<f64>,
 }
 
 pub(crate) fn energy_sources(inventory: &Inventory) -> Vec<EnergySource> {
     let mut result = Vec::new();
     for device in &inventory.devices {
-        let mut add = |metric, boundary, names: &[&str], max_power| {
+        let mut add = |metric, boundary, names: &[&str]| {
             result.push(EnergySource {
                 id: device.id,
                 metric,
                 boundary,
                 point: Measurement::find(device, names, "kWh"),
-                definitions_available: device.points.is_some(),
-                max_power,
-                fuel_rate: positive_property(device, "Fuel Consumption Rate", "L/kWh"),
             });
         };
         match product_kind(&device.product_name) {
@@ -133,33 +158,29 @@ pub(crate) fn energy_sources(inventory: &Inventory) -> Vec<EnergySource> {
                 } else {
                     ("PV AC output", ac.as_slice())
                 };
-                add(Metric::Pv, boundary, names, None);
+                add(Metric::Pv, boundary, names);
             },
             DeviceKind::Hybrid => add(
                 Metric::Pv,
                 "PV DC input",
                 &["PV Energy Total", "PV Energy Today", "PV Daily Energy"],
-                None,
             ),
             DeviceKind::Battery => {
                 add(
                     Metric::Charge,
                     "Battery DC side",
                     &["Charge Energy", "Daily Charge Energy"],
-                    None,
                 );
                 add(
                     Metric::Discharge,
                     "Battery DC side",
                     &["Discharge Energy", "Daily Discharge Energy"],
-                    None,
                 );
             },
             DeviceKind::Diesel => add(
                 Metric::Diesel,
                 "Generator AC output",
                 &["AC Energy Total", "Diesel Energy", "AC Daily Energy"],
-                positive_property(device, "Max Power", "kW"),
             ),
             DeviceKind::Meter if inventory.load_meters.contains(&device.id) => add(
                 Metric::Load,
@@ -169,13 +190,11 @@ pub(crate) fn energy_sources(inventory: &Inventory) -> Vec<EnergySource> {
                     "Total Energy",
                     "AC Import Daily Energy",
                 ],
-                None,
             ),
             DeviceKind::Load if !inventory.metered_loads.contains(&device.id) => add(
                 Metric::Load,
                 "Load AC input",
                 &["Load Energy Total", "Load Daily Energy"],
-                None,
             ),
             _ => {},
         }
@@ -287,8 +306,8 @@ pub(crate) fn counter_value(
 pub(crate) struct EnergyData {
     pub(crate) times: Vec<DateTime<Utc>>,
     pub(crate) values: [Vec<Option<f64>>; 5],
-    mixed: [bool; 5],
-    recorded: [Vec<Option<f64>>; 5],
+    pub(crate) mixed: [bool; 5],
+    pub(crate) recorded: [Vec<Option<f64>>; 5],
 }
 
 impl EnergyData {
@@ -380,6 +399,11 @@ impl EnergyData {
             mixed,
             recorded,
         }
+    }
+
+    pub(crate) fn recorded_total(&self, metric: Metric) -> Option<f64> {
+        let index = METRICS.iter().position(|&candidate| candidate == metric)?;
+        sum_recorded(self.recorded[index].iter().flatten().copied())
     }
 
     pub(crate) fn totals(&self) -> [Option<f64>; 5] {

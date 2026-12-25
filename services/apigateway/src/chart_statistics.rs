@@ -1,7 +1,8 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, Utc};
+use common::statistics_history::{HistoryBucket, HistoryProfile, ProfileGroup, ProfileKind};
 use common::{AppError, SuccessResponse};
 use futures::{StreamExt, TryStreamExt, stream};
 use serde::{Deserialize, Serialize};
@@ -14,12 +15,19 @@ use crate::routes_charts::{
 };
 use crate::state::AppState;
 use crate::statistics_energy::{
-    EnergyData, EnergySource, History, Indicator, METRICS, Measurement, Metric, POWER_CHANNELS,
-    complete_sum, counter_value, energy_sources, indicators, power_channel, power_point,
-    source_notes, ticks,
+    EnergyData, History, Indicator, METRICS, Measurement, Metric, POWER_CHANNELS, complete_sum,
+    indicators, power_channel, power_point,
 };
 pub(crate) use crate::statistics_range::StatisticsQuery;
-use crate::statistics_range::{Granularity, Range, StorageView};
+use crate::statistics_range::{Range, StorageView};
+
+#[path = "statistics_overview_energy.rs"]
+pub(crate) mod overview_energy;
+#[path = "statistics_profiles.rs"]
+pub(crate) mod profile_history;
+
+use overview_energy::{LoadMeters, OverviewSource};
+use profile_history::{Buckets, fully_covered, profiles, seconds};
 
 #[path = "statistics_storage.rs"]
 mod storage;
@@ -62,10 +70,7 @@ impl StatisticsChart {
                 Some("kWh"),
                 "Energy from cumulative counters at each measurement boundary",
             ),
-            Self::PowerFlow => (
-                Some("kW"),
-                "Last power sample in each bucket by metering boundary",
-            ),
+            Self::PowerFlow => (Some("kW"), "Time-weighted power by metering boundary"),
             Self::SourceShare => (
                 Some("kWh"),
                 "PV and diesel energy, with PV share of total generation",
@@ -77,7 +82,7 @@ impl StatisticsChart {
             Self::SocProfile => (Some("h"), "Device-hours by state of charge band"),
             Self::DieselLoadBand => (
                 Some("h"),
-                "Running device-hours by hourly energy divided by rated power",
+                "Running device-hours from engine state and measured load",
             ),
             Self::AlarmSeverity => (
                 Some("count"),
@@ -111,6 +116,13 @@ pub(crate) enum StatisticsDetails {
     GenerationMix {
         self_sufficiency: Option<f64>,
         pv_generation_share: Option<f64>,
+        diesel_generation_share: Option<f64>,
+        pv_boundary: Option<&'static str>,
+        diesel_boundary: Option<&'static str>,
+        pv_kwh: Option<f64>,
+        diesel_kwh: Option<f64>,
+        pv_recorded_kwh: Option<f64>,
+        diesel_recorded_kwh: Option<f64>,
         solar_self_sufficiency: Option<f64>,
     },
     Storage {
@@ -156,7 +168,7 @@ pub(crate) async fn statistics_chart(
     query: StatisticsQuery,
 ) -> Result<ChartResult, AppError> {
     let now = Utc::now();
-    let (range, previous) = query.ranges(&key, now).map_err(invalid_query)?;
+    let (range, planned, previous) = query.ranges(&key, now).map_err(invalid_query)?;
     let is_storage = matches!(
         chart,
         StatisticsChart::StorageOperation | StatisticsChart::SocProfile
@@ -191,22 +203,12 @@ pub(crate) async fn statistics_chart(
         })?;
         match chart {
             StatisticsChart::StorageOperation | StatisticsChart::SocProfile => {
-                storage::storage_panel(client, chart, range, &query, &inventory).await?
+                storage::storage_panel(client, chart, range, planned, &query, &inventory).await?
             },
             StatisticsChart::PowerFlow => {
-                power_panel(client, range, query.granularity, &inventory).await?
+                power_panel(client, range, planned, &query, &inventory).await?
             },
-            _ => {
-                energy_panel(
-                    client,
-                    chart,
-                    range,
-                    previous,
-                    query.granularity,
-                    &inventory,
-                )
-                .await?
-            },
+            _ => energy_panel(client, chart, range, planned, previous, &query, &inventory).await?,
         }
     };
 
@@ -255,28 +257,6 @@ pub(crate) async fn fetch_history(
         aggregation,
     )
     .await
-}
-
-async fn fetch_daily_history(
-    client: &reqwest::Client,
-    keys: &[SeriesKey],
-    range: Range,
-    aggregation: Option<&'static str>,
-) -> Result<History, AppError> {
-    let mut parts: Vec<(Range, Option<i64>)> = Vec::new();
-    for day in range.days() {
-        let millis = (day.end - day.start).num_milliseconds();
-        let seconds = (millis + 999) / 1000;
-        if let Some((part, Some(step))) = parts.last_mut()
-            && *step == seconds
-            && (part.end - part.start).num_milliseconds() % (*step * 1_000) == 0
-        {
-            part.end = day.end;
-        } else {
-            parts.push((day, Some(seconds)));
-        }
-    }
-    fetch_history_sections(client, keys, parts, aggregation).await
 }
 
 async fn fetch_history_sections(
@@ -354,120 +334,90 @@ pub(crate) fn history_keys<'a>(
         .collect()
 }
 
-fn display_interval(granularity: Option<Granularity>, range: Range) -> (Option<i64>, bool, bool) {
-    let (seconds, daily) = match granularity {
-        Some(Granularity::Raw) => return (None, false, false),
-        Some(Granularity::Minute5) => (300, false),
-        Some(Granularity::Hour) => (HOUR, false),
-        Some(Granularity::Day) => (HOUR, true),
-        None => (HOUR, range.seconds() > 48 * HOUR),
+fn bucket_panel(buckets: &Buckets, aggregation: &'static str) -> Panel {
+    let mut panel = Panel {
+        interval: buckets.interval,
+        aggregation: Some(aggregation),
+        truncated: buckets.coarsened,
+        ..Panel::default()
     };
-    let millis = (range.end - range.start).num_milliseconds().max(1);
-    let divisor = seconds * 1_000 * MAX_POINTS;
-    let mut scale = (millis - 1) / divisor + 1;
-    while ticks(range, seconds * scale)
-        .take(MAX_POINTS as usize + 1)
-        .count()
-        > MAX_POINTS as usize
-    {
-        scale += 1;
+    if buckets.coarsened {
+        panel
+            .notes
+            .push("Display buckets widened to cover the full range within 5000 points".into());
     }
-    (Some(seconds * scale), daily, scale > 1)
-}
-
-fn note_coarsening(panel: &mut Panel, coarsened: bool) {
-    if coarsened {
-        panel.notes.push(
-            "Interval increased to keep the full date range within the series limit".to_owned(),
-        );
-    }
+    panel
 }
 
 async fn energy_panel(
     client: &reqwest::Client,
     chart: StatisticsChart,
     range: Range,
+    planned: Range,
     previous: Option<Range>,
-    granularity: Option<Granularity>,
+    query: &StatisticsQuery,
     inventory: &Inventory,
 ) -> Result<Panel, AppError> {
-    let mut sources = energy_sources(inventory);
-    sources.retain(|source| match chart {
-        StatisticsChart::DieselLoadBand => source.metric == Metric::Diesel,
-        StatisticsChart::SourceShare => matches!(source.metric, Metric::Pv | Metric::Diesel),
-        _ => true,
-    });
-    if let Some(source) = sources.iter().find(|source| !source.definitions_available) {
-        return Err(unavailable(format!(
-            "Point definitions unavailable for instance {}",
-            source.id
-        )));
+    let meters = LoadMeters::new(inventory);
+    let mut sources = overview_energy::sources(inventory, &meters);
+    if chart == StatisticsChart::DieselLoadBand {
+        sources.retain(|s| s.metric == Metric::Diesel);
+    } else if chart == StatisticsChart::SourceShare {
+        sources.retain(|s| matches!(s.metric, Metric::Pv | Metric::Diesel));
     }
-    let (interval, daily, coarsened) = if chart == StatisticsChart::DieselLoadBand {
-        (Some(HOUR), false, false)
-    } else {
-        display_interval(granularity, range)
-    };
-    let mode = interval.map(|_| "counter");
-    let keys = history_keys(sources.iter().filter_map(|source| source.point.as_ref()));
-    let current = fetch_history(client, &keys, range, interval, mode);
+    let buckets = Buckets::new(range, planned, query.granularity);
+    let prior = previous.map(|prev| (prev, Buckets::new(prev, prev, query.granularity)));
+    let history = overview_energy::fetch(client, &sources, &buckets.items, range);
     let previous_history = async {
-        match previous.filter(|_| chart == StatisticsChart::Indicators) {
-            Some(prev) => fetch_history(client, &keys, prev, interval, mode)
-                .await
-                .map(|history| Some(EnergyData::new(&sources, &history, prev, interval))),
+        match &prior {
+            Some((prev, buckets)) => {
+                overview_energy::fetch(client, &sources, &buckets.items, *prev)
+                    .await
+                    .map(|history| {
+                        Some(overview_energy::totals(
+                            &sources,
+                            &history,
+                            &buckets.items,
+                            meters.incomplete,
+                        ))
+                    })
+            },
             None => Ok(None),
         }
     };
-    let (history, previous) = tokio::join!(current, previous_history);
+    let (history, previous) = tokio::join!(history, previous_history);
     let history = history?;
-    let mut panel = Panel {
-        notes: source_notes(&sources),
-        sources: sources
-            .iter()
-            .map(|s| {
-                source_meta(
-                    s.metric.key(),
-                    s.id,
-                    s.boundary,
-                    s.point.as_ref(),
-                    &history,
-                    interval.map_or(0, |step| ticks(range, step).count()),
-                    |sample| {
-                        s.point.as_ref().is_some_and(|point| {
-                            interval.map_or(sample.value.is_some(), |step| {
-                                counter_value(point, sample, range, step).is_some()
-                            })
-                        })
-                    },
-                )
-            })
-            .collect(),
-        interval: if daily && chart == StatisticsChart::EnergyFlow {
-            None
-        } else {
-            interval
-        },
-        aggregation: Some(if interval.is_some() { "counter" } else { "raw" }),
-        truncated: coarsened || history.values().any(|series| series.truncated),
-        ..Panel::default()
-    };
-    note_coarsening(&mut panel, coarsened);
-    if chart == StatisticsChart::DieselLoadBand {
-        diesel_panel(&mut panel, &sources, &history, range);
-        return Ok(panel);
+    let (meta, notes) = overview_energy::diagnostics(&sources, &history);
+    let mut panel = bucket_panel(&buckets, "counter");
+    panel.sources = meta;
+    panel.notes.extend(notes);
+    if matches!(
+        chart,
+        StatisticsChart::EnergyFlow | StatisticsChart::Indicators
+    ) {
+        panel.notes.extend(meters.notes);
     }
-    let data = EnergyData::new(&sources, &history, range, interval);
+    let data = overview_energy::totals(&sources, &history, &buckets.items, meters.incomplete);
     match chart {
-        StatisticsChart::EnergyFlow => {
-            energy_flow(&mut panel, data, &sources, range, daily, interval.is_none())
-        },
+        StatisticsChart::EnergyFlow => energy_flow(&mut panel, data, &sources),
         StatisticsChart::SourceShare => source_share(&mut panel, &sources, &data),
+        StatisticsChart::DieselLoadBand => {
+            diesel_panel(
+                client,
+                &mut panel,
+                inventory,
+                &sources,
+                &history,
+                &buckets.items,
+                query.sample_age(),
+            )
+            .await?;
+        },
         StatisticsChart::Indicators => {
             let previous = previous.unwrap_or_else(|_| {
                 panel
                     .notes
-                    .push("Previous period history unavailable".to_owned());
+                    .push("Previous period history unavailable".into());
                 None
             });
             let items = indicators(&data, previous);
@@ -532,134 +482,144 @@ pub(crate) fn source_meta(
         sample_range,
         covered_buckets,
         expected_buckets,
+        covered_hours: None,
+    }
+}
+
+fn profile_meta(
+    series: &'static str,
+    instance_id: u32,
+    boundary: &'static str,
+    point: Option<&Measurement>,
+    values: &[HistoryProfile],
+    buckets: &[HistoryBucket],
+) -> ChartSourceMeta {
+    ChartSourceMeta {
+        series,
+        instance_id,
+        boundary,
+        point_id: point.map(|p| p.key.point_id.clone()),
+        point_name: point.map(|p| p.name.clone()),
+        sample_range: values
+            .iter()
+            .filter_map(|p| p.first_seen)
+            .min()
+            .zip(values.iter().filter_map(|p| p.last_seen).max())
+            .map(|(start, end)| SourceRange { start, end }),
+        covered_buckets: values
+            .iter()
+            .zip(buckets)
+            .filter(|(p, b)| fully_covered(p, b))
+            .count(),
+        expected_buckets: buckets.len(),
+        covered_hours: point
+            .map(|_| values.iter().map(|p| p.covered_seconds).sum::<f64>() / 3600.0),
     }
 }
 
 async fn power_panel(
     client: &reqwest::Client,
     range: Range,
-    granularity: Option<Granularity>,
+    planned: Range,
+    query: &StatisticsQuery,
     inventory: &Inventory,
 ) -> Result<Panel, AppError> {
-    let (interval, daily, coarsened) = display_interval(granularity, range);
-    let step = if daily {
-        86_400
-    } else {
-        interval.unwrap_or(300)
-    };
+    let meters = LoadMeters::new(inventory);
+    let buckets = Buckets::new(range, planned, query.granularity);
+    let mut panel = bucket_panel(&buckets, "time_weighted_mean");
+    panel.notes.extend(meters.notes.clone());
     let selected: Vec<_> = inventory
         .devices
         .iter()
         .filter_map(|device| {
             let channel = power_channel(device, inventory)?;
-            Some((channel, device.id, power_point(device, channel)))
+            if channel == 2 && !meters.selects(inventory, device.id) {
+                return None;
+            }
+            let point = if channel == 2 {
+                Measurement::find(device, &["AC Power"], "kW")
+            } else {
+                power_point(device, channel)
+            };
+            Some((channel, device.id, point))
         })
         .collect();
-    let keys = history_keys(selected.iter().filter_map(|(_, _, point)| point.as_ref()));
-    let (history, times): (_, Vec<_>) = if daily {
-        (
-            fetch_daily_history(client, &keys, range, None).await?,
-            range.days().map(|day| day.start).collect(),
-        )
-    } else {
-        (
-            fetch_history(client, &keys, range, Some(step), None).await?,
-            ticks(range, step).collect(),
-        )
-    };
-    let mut panel = Panel {
-        interval: (!daily).then_some(step),
-        aggregation: Some("last"),
-        truncated: coarsened,
-        ..Panel::default()
-    };
-    note_coarsening(&mut panel, coarsened);
+
+    let mut groups = Vec::new();
+    let group_indices = std::array::from_fn::<_, 4, _>(|channel| {
+        if channel == 2 && meters.incomplete {
+            return None;
+        }
+        let points: Option<Vec<_>> = selected
+            .iter()
+            .filter(|(ch, ..)| *ch == channel)
+            .map(|(_, _, point)| Some(point.as_ref()?.profile_point(1.0, false)))
+            .collect();
+        let points = points.filter(|p| !p.is_empty())?;
+        let index = groups.len();
+        groups.push(ProfileGroup {
+            kind: ProfileKind::Power,
+            points,
+        });
+        Some(index)
+    });
+    let source_indices: Vec<_> = selected
+        .iter()
+        .map(|(_, _, point)| {
+            let point = point.as_ref()?;
+            let index = groups.len();
+            groups.push(ProfileGroup {
+                kind: ProfileKind::Power,
+                points: vec![point.profile_point(1.0, false)],
+            });
+            Some(index)
+        })
+        .collect();
+    let history = profiles(client, &groups, &buckets.items, query.sample_age()).await?;
+    for ((channel, id, point), index) in selected.iter().zip(source_indices) {
+        let (name, _, boundary) = POWER_CHANNELS[*channel];
+        if point.is_none() {
+            panel
+                .notes
+                .push(format!("No {name} power measurement for instance {id}"));
+        }
+        panel.sources.push(profile_meta(
+            name,
+            *id,
+            boundary,
+            point.as_ref(),
+            index.map_or(&[], |index| history[index].as_slice()),
+            &buckets.items,
+        ));
+    }
+    let times = buckets.times();
     let series = POWER_CHANNELS
         .into_iter()
-        .enumerate()
-        .map(|(channel, (name, color, boundary))| {
-            let points: Vec<_> = selected
+        .zip(group_indices)
+        .map(|((name, color, _), group)| {
+            let values: Vec<_> = buckets
+                .items
                 .iter()
-                .filter(|(source, ..)| *source == channel)
-                .collect();
-            let lookups: Vec<_> = points
-                .iter()
-                .map(|(_, instance, point)| {
-                    panel.sources.push(source_meta(
-                        name,
-                        *instance,
-                        boundary,
-                        point.as_ref(),
-                        &history,
-                        times.len(),
-                        |sample| sample.value.is_some(),
-                    ));
-                    if point.is_none() {
-                        panel
-                            .notes
-                            .push(format!("No {name} measurement for instance {instance}"));
-                    }
-                    point.as_ref().and_then(|point| {
-                        history.get(&point.key).map(|series| {
-                            series
-                                .data
-                                .iter()
-                                .map(|s| (s.time, s.value.and_then(|v| point.value(v))))
-                                .collect::<BTreeMap<_, _>>()
-                        })
+                .enumerate()
+                .map(|(i, bucket)| {
+                    let profile = &history[group?][i];
+                    fully_covered(profile, bucket).then(|| {
+                        (profile.positive_hours - profile.negative_hours) * 3600.0
+                            / profile.covered_seconds
                     })
-                })
-                .collect();
-            let values: Vec<_> = times
-                .iter()
-                .map(|time| {
-                    complete_sum(
-                        lookups
-                            .iter()
-                            .map(|values| values.as_ref()?.get(time).copied().flatten()),
-                    )
                 })
                 .collect();
             panel.empty &= values.iter().all(Option::is_none);
             json!({"name": name, "type": "line", "showSymbol": false, "colorToken": color,
-               "connectNulls": false, "data": values})
+               "connectNulls": false, "data": time_data(&times, &values)})
         })
         .collect();
-    let labels = if daily {
-        times
-            .iter()
-            .map(|t| t.with_timezone(&range.zone).date_naive().to_string())
-            .collect()
-    } else {
-        time_labels(&times, range)
-    };
     panel.option = cartesian(
-        json!({"type": "category", "data": labels}),
+        json!({"type": "time"}),
         json!([{"type": "value", "name": "kW"}]),
         series,
     );
     Ok(panel)
-}
-
-fn date_groups(times: &[DateTime<Utc>], range: Range) -> BTreeMap<chrono::NaiveDate, Vec<usize>> {
-    let mut days = BTreeMap::<_, Vec<_>>::new();
-    for (index, time) in times.iter().enumerate() {
-        days.entry(time.with_timezone(&range.zone).date_naive())
-            .or_default()
-            .push(index);
-    }
-    days
-}
-
-fn time_labels(times: &[DateTime<Utc>], range: Range) -> Vec<String> {
-    times
-        .iter()
-        .map(|ts| {
-            ts.with_timezone(&range.zone)
-                .format("%Y-%m-%d %H:%M %:z")
-                .to_string()
-        })
-        .collect()
 }
 
 fn cartesian(x: Value, y: Value, series: Vec<Value>) -> Value {
@@ -670,66 +630,26 @@ fn cartesian(x: Value, y: Value, series: Vec<Value>) -> Value {
     })
 }
 
-fn energy_flow(
-    panel: &mut Panel,
-    data: EnergyData,
-    sources: &[EnergySource],
-    range: Range,
-    daily: bool,
-    raw: bool,
-) {
-    let groups = daily.then(|| date_groups(&data.times, range));
-    let x = match &groups {
-        Some(days) => {
-            json!({"type": "category", "data": days.keys().map(ToString::to_string).collect::<Vec<_>>()})
-        },
-        None if raw => json!({"type": "time"}),
-        None => json!({"type": "category", "data": time_labels(&data.times, range)}),
-    };
-    let series = METRICS
-        .into_iter()
-        .zip(data.values)
-        .map(|(metric, values)| {
-            let values = match &groups {
-                Some(days) => {
-                    let totals: Vec<_> = days
-                        .values()
-                        .map(|indices| complete_sum(indices.iter().map(|&i| values[i])))
-                        .collect();
-                    panel.empty &= totals.iter().all(Option::is_none);
-                    json!(totals)
-                },
-                None => {
-                    panel.empty &= values.iter().all(Option::is_none);
-                    if raw {
-                        time_data(&data.times, &values)
-                    } else {
-                        json!(values)
-                    }
-                },
-            };
-            let pv_boundary = sources
-                .iter()
-                .find(|source| source.metric == Metric::Pv)
-                .map(|source| source.boundary);
-            let name = if metric == Metric::Pv
-                && crate::statistics_energy::combine_sources(sources, metric)
-            {
-                if pv_boundary == Some("PV DC input") {
-                    "PV DC"
-                } else {
-                    "PV AC"
-                }
-            } else {
-                metric.name()
-            };
-            json!({
-                "name": name, "series_id": metric.key(), "type": "line", "showSymbol": false,
-                "colorToken": metric.color(), "data": values,
-            })
-        })
-        .collect();
-    panel.option = cartesian(x, json!([{"type": "value", "name": "kWh"}]), series);
+fn energy_flow(panel: &mut Panel, data: EnergyData, sources: &[OverviewSource]) {
+    let series = METRICS.into_iter().zip(data.values).map(|(metric, values)| {
+        panel.empty &= values.iter().all(Option::is_none);
+        let name = if metric == Metric::Pv && overview_energy::comparable(sources, metric) {
+            match sources.iter().find(|s| s.metric == Metric::Pv).map(|s| s.boundary) {
+                Some("PV DC input") => "PV DC",
+                Some(_) => "PV AC",
+                None => metric.name(),
+            }
+        } else {
+            metric.name()
+        };
+        json!({"name": name, "series_id": metric.key(), "type": "line", "showSymbol": false,
+               "colorToken": metric.color(), "connectNulls": false, "data": time_data(&data.times, &values)})
+    }).collect();
+    panel.option = cartesian(
+        json!({"type": "time"}),
+        json!([{"type": "value", "name": "kWh"}]),
+        series,
+    );
 }
 
 fn time_data(times: &[DateTime<Utc>], values: &[Option<f64>]) -> Value {
@@ -754,38 +674,56 @@ fn pie(data: Vec<Value>, center: Option<String>) -> Value {
     option
 }
 
-fn source_share(panel: &mut Panel, sources: &[EnergySource], data: &EnergyData) {
+fn source_share(panel: &mut Panel, sources: &[OverviewSource], data: &EnergyData) {
     let [pv, diesel, ..] = data.totals();
-    let dg_configured = sources.iter().any(|source| source.metric == Metric::Diesel);
+    let pv_configured = sources.iter().any(|s| s.metric == Metric::Pv);
+    let dg_configured = sources.iter().any(|s| s.metric == Metric::Diesel);
+    let pv_input = if pv_configured { pv } else { Some(0.0) };
     let diesel = if dg_configured { diesel } else { Some(0.0) };
-    let share = pv.zip(diesel).and_then(|(pv, diesel)| {
-        let total = pv + diesel;
-        (total.is_finite() && total > 0.0).then_some(100.0 * (pv / total))
-    });
-    let comparable = sources
+    let share = |pv: Option<f64>| {
+        pv.zip(diesel).and_then(|(pv, diesel)| {
+            let total = pv + diesel;
+            (total.is_finite() && total > 0.0).then_some(100.0 * (pv / total))
+        })
+    };
+    let pv_generation_share = share(pv_input);
+    let pv_boundary = sources
         .iter()
-        .filter(|s| s.metric == Metric::Pv)
-        .all(|s| s.boundary == "PV AC output");
-    let pv_generation_share = comparable.then_some(share).flatten();
-    if !comparable {
-        panel.notes.push(
-            "PV and diesel are not on a common AC boundary; PV generation share is unavailable"
-                .to_owned(),
-        );
-    }
+        .find(|s| s.metric == Metric::Pv)
+        .map(|s| s.boundary)
+        .filter(|_| overview_energy::comparable(sources, Metric::Pv));
+    let diesel_boundary = dg_configured.then_some("Generator AC output");
     panel.details = Some(StatisticsDetails::GenerationMix {
-        self_sufficiency: share,
+        self_sufficiency: share(pv),
         pv_generation_share,
+        diesel_generation_share: pv_generation_share.map(|pv| 100.0 - pv),
+        pv_boundary,
+        diesel_boundary,
+        pv_kwh: pv,
+        diesel_kwh: if dg_configured { diesel } else { None },
+        pv_recorded_kwh: data.recorded_total(Metric::Pv),
+        diesel_recorded_kwh: data.recorded_total(Metric::Diesel),
         solar_self_sufficiency: None,
     });
     panel.empty = pv.is_none() && (!dg_configured || diesel.is_none());
-    panel.option = pie(
-        vec![
-            json!({"name": "PV", "value": pv, "colorToken": "chart.pv"}),
-            json!({"name": "DG", "value": diesel, "colorToken": "chart.dg"}),
-        ],
-        pv_generation_share.map(|share| format!("{share:.1}%")),
-    );
+    if pv_boundary == Some("PV DC input") {
+        panel.notes.push("Generation mix compares PV DC input and generator AC output at their measured boundaries".into());
+    }
+    if pv_generation_share.is_none() {
+        // Known kWh remain in the response. A standalone known slice must
+        // not render as 100% while another installed source is missing.
+        panel.option = pie(Vec::new(), None);
+        panel.option["known_energy"] =
+            json!({"pv": pv, "diesel": if dg_configured { diesel } else { None }});
+    } else {
+        panel.option = pie(
+            vec![
+                json!({"name": "PV", "value": pv_input, "colorToken": "chart.pv"}),
+                json!({"name": "DG", "value": diesel, "colorToken": "chart.dg"}),
+            ],
+            pv_generation_share.map(|share| format!("{share:.1}%")),
+        );
+    }
 }
 
 #[derive(Serialize)]
@@ -797,24 +735,43 @@ pub(crate) struct DieselMetrics {
     estimated_fuel_liters: Option<f64>,
     observed_device_hours: f64,
     expected_device_hours: f64,
+    rated_runtime_hours: f64,
 }
 
-fn diesel_panel(panel: &mut Panel, sources: &[EnergySource], history: &History, range: Range) {
-    let mut bands = [0.0; 5];
-    let mut observed = 0.0;
-    let mut runtime = 0.0;
-    let mut rated_runtime = 0.0;
-    let mut weighted_rate = 0.0;
-    let expected =
-        (range.end - range.start).num_milliseconds() as f64 / 3_600_000.0 * sources.len() as f64;
-    let mut fuel = (!sources.is_empty()).then_some(0.0);
-    let mut ratings_complete = true;
+async fn diesel_panel(
+    client: &reqwest::Client,
+    panel: &mut Panel,
+    inventory: &Inventory,
+    sources: &[OverviewSource],
+    energy: &[Vec<common::statistics_history::HistoryEnergy>],
+    buckets: &[HistoryBucket],
+    sample_age: u32,
+) -> Result<(), AppError> {
+    let mut groups = Vec::new();
+    let mut state_points = Vec::new();
     for source in sources {
-        if source.max_power.is_none() {
+        let device = inventory
+            .devices
+            .iter()
+            .find(|d| d.id == source.id)
+            .expect("source from inventory");
+        let state = Measurement::state(device, "Start Stop Status");
+        let power = power_point(device, 1);
+        if state.is_none() {
+            panel.notes.push(format!(
+                "Start Stop Status missing for generator {}",
+                source.id
+            ));
+        }
+        if power.is_none() {
+            panel
+                .notes
+                .push(format!("AC Power missing for generator {}", source.id));
+        }
+        if source.rated_power.is_none() {
             panel
                 .notes
                 .push(format!("Max Power missing for generator {}", source.id));
-            ratings_complete = false;
         }
         if source.fuel_rate.is_none() {
             panel.notes.push(format!(
@@ -822,59 +779,90 @@ fn diesel_panel(panel: &mut Panel, sources: &[EnergySource], history: &History, 
                 source.id
             ));
         }
-        let total = source.point.as_ref().and_then(|point| {
-            let samples = history.get(&point.key)?;
-            complete_sum(
-                samples
-                    .data
-                    .iter()
-                    .map(|sample| {
-                        let energy = counter_value(point, sample, range, HOUR);
-                        if let Some(energy) = energy {
-                            let hours = bucket_hours(range, sample.time, HOUR);
-                            observed += hours;
-                            if energy > 0.0 && hours > 0.0 {
-                                runtime += hours;
-                                if let Some(power) = source.max_power {
-                                    let rate = energy / hours / power * 100.0;
-                                    let index = [30.0, 50.0, 70.0, 90.0]
-                                        .partition_point(|limit| rate >= *limit);
-                                    rated_runtime += hours;
-                                    weighted_rate += rate * hours;
-                                    bands[index] += hours;
-                                }
-                            }
-                        }
-                        energy
-                    })
-                    .collect::<Vec<_>>(),
-            )
-        });
-        fuel = fuel
-            .zip(total)
-            .zip(source.fuel_rate)
-            .map(|((sum, kwh), rate)| sum + kwh * rate);
+        if let Some(state) = state {
+            let points = std::iter::once(state.profile_point(1.0, true))
+                .chain(
+                    power
+                        .zip(source.rated_power)
+                        .map(|(power, rating)| power.profile_point(100.0 / rating, false)),
+                )
+                .collect();
+            groups.push(ProfileGroup {
+                kind: ProfileKind::DieselState,
+                points,
+            });
+            state_points.push((source.id, state));
+        }
     }
-    let coverage_complete = expected > 0.0 && (observed - expected).abs() < 1e-6;
-    if observed < expected - 1e-6 {
+    let history = profiles(client, &groups, buckets, sample_age).await?;
+    let mut bands = [0.0; 5];
+    let mut observed = 0.0;
+    let mut running = 0.0;
+    let mut rated = 0.0;
+    let mut weighted = 0.0;
+    for ((id, state), records) in state_points.iter().zip(&history) {
+        let mut meta = profile_meta(
+            "diesel_state",
+            *id,
+            "Generator state",
+            Some(state),
+            records,
+            buckets,
+        );
+        meta.covered_buckets = records
+            .iter()
+            .zip(buckets)
+            .filter(|(r, b)| r.state_seconds + 1e-6 >= seconds(b))
+            .count();
+        meta.covered_hours = Some(records.iter().map(|r| r.state_seconds).sum::<f64>() / 3600.0);
+        panel.sources.push(meta);
+        if records.iter().any(|r| r.conflicting_seconds > 0.0) {
+            panel.notes.push(format!(
+                "Generator {id} has negative power or nonzero output while stopped"
+            ));
+        }
+        for r in records {
+            observed += r.state_seconds / 3600.0;
+            running += r.running_seconds / 3600.0;
+            rated += r.covered_seconds / 3600.0;
+            weighted += r.positive_hours;
+            for (band, seconds) in bands.iter_mut().zip(&r.bands_seconds) {
+                *band += seconds / 3600.0;
+            }
+        }
+    }
+    let expected = buckets.iter().map(seconds).sum::<f64>() / 3600.0 * sources.len() as f64;
+    if observed + 1e-7 < expected {
         panel
             .notes
-            .push("Some generator hours have no valid counter difference".to_owned());
+            .push("Some generator hours have no valid engine-state sample".into());
     }
+    if rated + 1e-7 < running {
+        panel
+            .notes
+            .push("Some running hours have no valid AC Power or Max Power".into());
+    }
+    let fuel = complete_sum(sources.iter().zip(energy).map(|(source, blocks)| {
+        Some(source.fuel_rate? * complete_sum(blocks.iter().map(|b| b.value))?)
+    }));
     panel.details = Some(StatisticsDetails::Diesel {
         metrics: DieselMetrics {
-            runtime_hours: (observed > 0.0).then_some(runtime),
-            runtime_share: coverage_complete.then(|| runtime * 100.0 / expected),
-            average_load_rate: (ratings_complete && rated_runtime > 0.0)
-                .then(|| weighted_rate / rated_runtime),
-            low_load_share: (ratings_complete && rated_runtime > 0.0)
-                .then(|| bands[0] * 100.0 / rated_runtime),
-            estimated_fuel_liters: fuel.filter(|value| value.is_finite()),
+            runtime_hours: (observed > 0.0 && (running > 0.0 || observed + 1e-7 >= expected))
+                .then_some(running),
+            runtime_share: (expected > 0.0 && observed + 1e-7 >= expected)
+                .then(|| running / expected * 100.0),
+            average_load_rate: (rated > 0.0).then(|| weighted / rated),
+            low_load_share: (rated > 0.0).then(|| bands[0] / rated * 100.0),
+            estimated_fuel_liters: fuel,
             observed_device_hours: observed,
             expected_device_hours: expected,
+            rated_runtime_hours: rated,
         },
     });
-    panel.empty = observed == 0.0 || !ratings_complete;
+    panel.aggregation = Some("state_duration");
+    panel.interval = None;
+    panel.empty =
+        rated == 0.0 && !(expected > 0.0 && observed + 1e-7 >= expected && running == 0.0);
     panel.option = cartesian(
         json!({"type": "category", "data": ["<30%", "30–50%", "50–70%", "70–90%", "≥90%"]}),
         json!([{"type": "value", "name": "h"}]),
@@ -882,9 +870,7 @@ fn diesel_panel(panel: &mut Panel, sources: &[EnergySource], history: &History, 
             json!({"name": "Running hours", "type": "bar", "colorToken": "chart.dg", "data": bands}),
         ],
     );
-}
-fn bucket_hours(range: Range, start: DateTime<Utc>, step: i64) -> f64 {
-    (range.bucket_end(start, step) - start).num_milliseconds() as f64 / 3_600_000.0
+    Ok(())
 }
 
 #[derive(Deserialize)]

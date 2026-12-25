@@ -55,14 +55,22 @@ async fn has_instance_registry(pool: &SqlitePool) -> Result<bool> {
     .await?)
 }
 
-pub async fn alert_overview(pool: &SqlitePool, start: i64, end: i64) -> Result<AlertOverview> {
-    let registry_available = has_instance_registry(pool).await?;
+fn alert_episode_ctes(registry_available: bool) -> String {
     let inventory = if registry_available {
         "SELECT instance_id, created_at FROM instances"
     } else {
         "SELECT NULL AS instance_id, NULL AS created_at WHERE 0"
     };
-    let sql = include_str!("alert_overview.sql").replace("__inventory_query__", inventory);
+    include_str!("alert_episodes.sql").replace("__inventory_query__", inventory)
+}
+
+pub async fn alert_overview(pool: &SqlitePool, start: i64, end: i64) -> Result<AlertOverview> {
+    let registry_available = has_instance_registry(pool).await?;
+    let sql = format!(
+        "WITH time_bounds AS (SELECT ?1 AS start_at, ?2 AS end_at) {}, {}",
+        alert_episode_ctes(registry_available),
+        include_str!("alert_overview.sql")
+    );
     let rows = sqlx::query_as::<_, OverviewRow>(&sql)
         .bind(start)
         .bind(end)
@@ -296,7 +304,7 @@ async fn add_column_if_missing(
 
 #[allow(clippy::too_many_arguments)]
 pub async fn insert_rule(
-    pool: &SqlitePool,
+    db: impl sqlx::SqliteExecutor<'_>,
     service_type: &str,
     channel_id: i64,
     data_type: &str,
@@ -332,7 +340,7 @@ pub async fn insert_rule(
     .bind(description)
     .bind(now)
     .bind(now)
-    .fetch_one(pool)
+    .fetch_one(db)
     .await
     .context("insert alert_rule")?;
 
@@ -340,10 +348,13 @@ pub async fn insert_rule(
     Ok(id)
 }
 
-pub async fn get_rule_by_id(pool: &SqlitePool, id: i64) -> Result<Option<AlertRule>> {
+pub async fn get_rule_by_id(
+    db: impl sqlx::SqliteExecutor<'_>,
+    id: i64,
+) -> Result<Option<AlertRule>> {
     let row = sqlx::query_as::<_, AlertRule>("SELECT * FROM alert_rule WHERE id = ?")
         .bind(id)
-        .fetch_optional(pool)
+        .fetch_optional(db)
         .await
         .context("get rule by id")?;
     Ok(row)
@@ -472,12 +483,15 @@ pub async fn get_rules_by_channel(pool: &SqlitePool, channel_id: i64) -> Result<
 }
 
 /// Check whether a rule with the given name already exists (case-insensitive).
-pub async fn find_rule_by_name(pool: &SqlitePool, rule_name: &str) -> Result<Option<AlertRule>> {
+pub async fn find_rule_by_name(
+    db: impl sqlx::SqliteExecutor<'_>,
+    rule_name: &str,
+) -> Result<Option<AlertRule>> {
     sqlx::query_as::<_, AlertRule>(
         "SELECT * FROM alert_rule WHERE LOWER(rule_name) = LOWER(?) LIMIT 1",
     )
     .bind(rule_name)
-    .fetch_optional(pool)
+    .fetch_optional(db)
     .await
     .context("find rule by name")
 }
@@ -485,7 +499,7 @@ pub async fn find_rule_by_name(pool: &SqlitePool, rule_name: &str) -> Result<Opt
 /// Check whether a rule already exists for the given (service_type, channel_id, data_type, point_id)
 /// combination. Includes disabled rules; editing can exclude the current rule.
 pub async fn find_rule_by_point(
-    pool: &SqlitePool,
+    db: impl sqlx::SqliteExecutor<'_>,
     service_type: &str,
     channel_id: i64,
     data_type: &str,
@@ -501,7 +515,7 @@ pub async fn find_rule_by_point(
     .bind(point_id)
     .bind(exclude_id)
     .bind(exclude_id)
-    .fetch_optional(pool)
+    .fetch_optional(db)
     .await
     .context("find rule by point")
 }
@@ -515,7 +529,7 @@ pub async fn get_all_enabled_rules(pool: &SqlitePool) -> Result<Vec<AlertRule>> 
 
 #[allow(clippy::too_many_arguments)]
 pub async fn update_rule(
-    pool: &SqlitePool,
+    db: impl sqlx::SqliteExecutor<'_>,
     id: i64,
     service_type: Option<&str>,
     channel_id: Option<i64>,
@@ -605,7 +619,7 @@ pub async fn update_rule(
     }
     q = q.bind(now).bind(id);
 
-    let result = q.execute(pool).await.context("update rule")?;
+    let result = q.execute(db).await.context("update rule")?;
     Ok(result.rows_affected() > 0)
 }
 
@@ -924,8 +938,35 @@ fn event_query<'q>(
     params: &'q EventQueryParams,
     registry_available: bool,
 ) -> QueryBuilder<'q, Sqlite> {
-    let mut query = QueryBuilder::new(select);
-    query.push(" FROM alert_event WHERE 1 = 1");
+    let mut query = if params.overview {
+        let mut query = QueryBuilder::new("WITH time_bounds AS (SELECT ");
+        query.push_bind(params.start_time.unwrap_or(i64::MIN)).push(" AS start_at, ")
+            .push_bind(params.end_time_exclusive.unwrap_or(i64::MAX)).push(" AS end_at) ")
+            .push(alert_episode_ctes(registry_available))
+            .push(r#", overview_events AS (
+                SELECT CASE WHEN e.active = 1 THEN -e.id ELSE e.id END AS id,
+                       COALESCE(e.rule_id, 0) AS rule_id, COALESCE(e.rule_snapshot, '{}') AS rule_snapshot,
+                       COALESCE(e.service_type, '') AS service_type, COALESCE(e.channel_id, 0) AS channel_id,
+                       COALESCE(e.data_type, '') AS data_type, COALESCE(e.point_id, 0) AS point_id,
+                       COALESCE(h.rule_name, a.rule_name, '') AS rule_name,
+                       COALESCE(e.warning_level, 0) AS warning_level,
+                       COALESCE(h.operator, a.operator, '') AS operator,
+                       CAST(COALESCE(h.threshold_value, a.threshold_value, 0.0) AS REAL) AS threshold_value,
+                       e.device_name, COALESCE(h.point_name, a.point_name) AS point_name,
+                       COALESCE(h.unit, a.unit) AS unit,
+                       CAST(COALESCE(h.trigger_value, a.current_value) AS REAL) AS trigger_value,
+                       CAST(h.recovery_value AS REAL) AS recovery_value,
+                       COALESCE(h.event_type, 'trigger') AS event_type,
+                       e.triggered_at, e.recovered_at, h.duration, e.device_version
+                FROM episodes e LEFT JOIN alert a ON e.active = 1 AND a.id = e.id
+                LEFT JOIN alert_event h ON e.active = 0 AND h.id = e.id
+            ) "#).push(select).push(" FROM overview_events WHERE 1 = 1");
+        query
+    } else {
+        let mut query = QueryBuilder::new(select);
+        query.push(" FROM alert_event WHERE 1 = 1");
+        query
+    };
     if let Some(keyword) = &params.keyword {
         let pattern = format!("%{keyword}%");
         query
@@ -962,6 +1003,12 @@ fn event_query<'q>(
         query.push(" AND triggered_at < ").push_bind(end_time);
     }
     if let Some(version) = &params.device_version {
+        if params.overview {
+            query
+                .push(" AND service_type = 'inst' AND device_version = ")
+                .push_bind(version);
+            return query;
+        }
         // Use the same lifetime selection as Overview. Legacy alerts are tied
         // to the current incarnation only when their trigger falls within it.
         query.push(r#" AND service_type = 'inst' AND COALESCE(
@@ -985,7 +1032,8 @@ pub async fn list_events(
 ) -> Result<PagedData<AlertEvent>> {
     let (limit, offset, page, page_size) =
         resolve_pagination(params.page, params.page_size, params.skip, params.limit);
-    let registry_available = params.device_version.is_some() && has_instance_registry(pool).await?;
+    let registry_available =
+        (params.overview || params.device_version.is_some()) && has_instance_registry(pool).await?;
     let mut tx = pool.begin().await?;
     let total = event_query("SELECT COUNT(*)", params, registry_available)
         .build_query_scalar()
@@ -1017,7 +1065,8 @@ pub async fn get_all_events_for_export(
     pool: &SqlitePool,
     params: &EventQueryParams,
 ) -> Result<Vec<AlertEvent>> {
-    let registry_available = params.device_version.is_some() && has_instance_registry(pool).await?;
+    let registry_available =
+        (params.overview || params.device_version.is_some()) && has_instance_registry(pool).await?;
     event_query("SELECT *", params, registry_available)
         .push(EVENT_ORDER)
         .build_query_as()

@@ -206,7 +206,7 @@ pub(super) async fn update_routing_with_enums(
     }))))
 }
 
-fn point_definition(
+pub(super) fn point_definition(
     product: &Product,
     point_type: PointType,
     point_id: u32,
@@ -225,7 +225,7 @@ fn point_definition(
     }
 }
 
-async fn routing_errors(
+pub(super) async fn routing_errors(
     db: &mut SqliteConnection,
     routing: &RoutingRequest,
 ) -> crate::Result<Vec<String>> {

@@ -1,6 +1,8 @@
 //! Channel lifecycle handlers (enable/disable and delete)
 
 use super::helpers::*;
+use crate::api::handlers::deletion_guard::{POINT_TABLES, check_channel_references};
+use crate::api::handlers::point_handlers::validate_channel_exists;
 use crate::api::routes::AppState;
 use crate::core::config::ChannelCore;
 use crate::dto::{AppError, SuccessResponse};
@@ -186,11 +188,8 @@ pub async fn set_channel_enabled_handler<R: Rtdb>(
 
 /// Delete a channel and hot-stop it immediately (no comsrv restart required).
 ///
-/// Sequence: disconnect the protocol adapter (closes TCP / releases serial port),
-/// deregister from the channel manager, then delete the channel, its associated points,
-/// and routing entries from SQLite. **SHM layout shrinks**, triggering a `routing_hash`
-/// change and an SHM rebuild on the modsrv side.
-/// **Destructive**: all routing entries that reference this channel are cascade-deleted.
+/// A referenced channel is rejected before its point tables or runtime change.
+/// The runtime channel and its SHM layout are removed after the database commit.
 #[utoipa::path(
     delete,
     path = "/api/channels/{id}",
@@ -198,7 +197,8 @@ pub async fn set_channel_enabled_handler<R: Rtdb>(
         ("id" = u32, Path, description = "Channel identifier")
     ),
     responses(
-        (status = 200, description = "Channel deleted", body = String)
+        (status = 200, description = "Channel deleted", body = String),
+        (status = 409, description = "Channel is referenced by saved configuration")
     ),
     tag = "comsrv"
 )]
@@ -209,27 +209,35 @@ pub async fn delete_channel_handler<R: Rtdb>(
     tracing::debug!("Deleting Ch{}", id);
 
     // 1. Begin transaction for atomic deletion
-    let mut tx = state.sqlite_pool.begin().await.map_err(|e| {
-        tracing::error!("Ch{} delete tx begin: {}", id, e);
-        AppError::internal_error(format!("Failed to begin transaction: {}", e))
-    })?;
+    let mut tx = state
+        .sqlite_pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|e| {
+            tracing::error!("Ch{} delete tx begin: {}", id, e);
+            AppError::internal_error(format!("Failed to begin transaction: {}", e))
+        })?;
 
-    // 2. Delete related records from dependent tables (foreign key constraints)
-    for table in &RELATED_TABLES {
-        let query = format!("DELETE FROM {} WHERE channel_id = ?", table);
-        let result = sqlx::query(&query).bind(id as i64).execute(&mut *tx).await;
+    validate_channel_exists(&mut *tx, id).await?;
+    check_channel_references(&mut tx, id, None).await?;
 
-        match result {
-            Ok(r) => {
-                if r.rows_affected() > 0 {
-                    tracing::debug!("Ch{} deleted {} rows from {}", id, r.rows_affected(), table);
-                }
-            },
-            Err(e) => {
-                // Table may not exist, log and continue
-                tracing::debug!("Table {} delete skipped: {}", table, e);
-            },
+    for table in POINT_TABLES
+        .map(|(_, _, table)| table)
+        .into_iter()
+        .chain(["json_point_mappings", "point_mappings"])
+    {
+        if !common::config_references::table_exists(&mut tx, table)
+            .await
+            .map_err(|e| AppError::internal_error(format!("Check {table}: {e}")))?
+        {
+            continue;
         }
+        let query = format!("DELETE FROM {} WHERE channel_id = ?", table);
+        sqlx::query(&query)
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| AppError::internal_error(format!("Delete from {table}: {e}")))?;
     }
 
     // 3. Delete channel from database

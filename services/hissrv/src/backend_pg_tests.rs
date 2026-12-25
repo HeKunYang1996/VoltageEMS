@@ -12,7 +12,7 @@ async fn backend() -> PostgresBackend {
         .unwrap();
     sqlx::query(
         "CREATE TEMP TABLE history (time TIMESTAMPTZ NOT NULL, redis_key TEXT, \
-         point_id TEXT, value DOUBLE PRECISION, string_value TEXT)",
+         point_id TEXT, value DOUBLE PRECISION, string_value TEXT, source_time TIMESTAMPTZ)",
     )
     .execute(&pool)
     .await
@@ -32,6 +32,7 @@ async fn seed(backend: &PostgresBackend, key: &str, point: &str, count: i64) {
             point_id: point.into(),
             value: Some(i as f64),
             string_value: None,
+            source_time: None,
         })
         .collect();
     backend.write_batch(points).await.unwrap();
@@ -191,6 +192,7 @@ async fn interval_query_keeps_gaps_boundaries_and_null_last_readings() {
         point_id: "1".into(),
         value,
         string_value: None,
+        source_time: None,
     })
     .collect();
     backend.write_batch(points).await.unwrap();
@@ -260,6 +262,7 @@ async fn peak_query_preserves_the_real_peak_time_and_full_sample_summary() {
                     point_id: "1".into(),
                     value: Some(value),
                     string_value: None,
+                    source_time: None,
                 })
                 .collect(),
         )
@@ -340,6 +343,7 @@ async fn counter_buckets_check_both_boundaries_and_every_record_for_resets() {
                 point_id: "101".into(),
                 value,
                 string_value: None,
+                source_time: None,
             })
             .collect(),
         )
@@ -398,6 +402,7 @@ async fn profile_keeps_actual_extrema_integrates_both_signs_and_excludes_gaps() 
                     point_id: "1".into(),
                     value: Some(value),
                     string_value: None,
+                    source_time: None,
                 })
                 .collect(),
         )
@@ -434,4 +439,160 @@ async fn profile_keeps_actual_extrema_integrates_both_signs_and_excludes_gaps() 
     let soc = read(IntervalAggregation::SocProfile).await.unwrap();
     assert!(soc[0].data[0].profile.is_none());
     assert_eq!(soc[0].data[1].profile.as_ref().unwrap().maximum, Some(10.0));
+}
+
+#[tokio::test]
+#[ignore = "requires HISSRV_TEST_DATABASE_URL pointing to a test PostgreSQL server"]
+async fn overview_profiles_measure_intersections_and_do_not_extend_stale_state() {
+    use common::statistics_history::{
+        HistoryBucket, ProfileGroup, ProfileKind, ProfilePoint, ProfileRequest,
+    };
+    let backend = backend().await;
+    sqlx::query(r#"
+        INSERT INTO history (time, redis_key, point_id, value, source_time)
+        SELECT $1::timestamptz + n * INTERVAL '1 minute', 'fixture', point, value,
+               CASE WHEN point = 'stale' THEN $1::timestamptz END
+        FROM generate_series(0, 59) AS m(n)
+        CROSS JOIN LATERAL (VALUES
+            ('power', CASE WHEN n < 4 THEN 100 ELSE 0 END),
+            ('soc', CASE WHEN n < 10 THEN 10 WHEN n < 25 THEN 20 WHEN n < 40 THEN 80 ELSE 90 END),
+            ('battery_state', CASE WHEN n < 20 THEN 2 WHEN n < 35 THEN 3 WHEN n < 50 THEN 1 ELSE 0 END),
+            ('diesel_state', CASE WHEN n < 5 THEN 2 ELSE 1 END),
+            ('diesel_power', CASE WHEN n < 2 THEN 20 WHEN n < 5 THEN 50 ELSE 0 END),
+            ('first', CASE WHEN n < 15 THEN 4 END),
+            ('second', CASE WHEN n >= 15 THEN 7 END),
+            ('stale', 2)
+        ) p(point, value)
+    "#).bind(start()).execute(&backend.pool).await.unwrap();
+    let group = |kind, points: &[(&str, bool)]| ProfileGroup {
+        kind,
+        points: points
+            .iter()
+            .map(|&(point, state)| ProfilePoint {
+                redis_key: "fixture".into(),
+                point_id: point.into(),
+                factor: 1.0,
+                state,
+            })
+            .collect(),
+    };
+    let hourly = HistoryBucket {
+        start: start(),
+        end: start() + Duration::hours(1),
+    };
+    let values = backend
+        .statistics_profiles(&ProfileRequest {
+            buckets: vec![hourly],
+            groups: vec![
+                group(ProfileKind::Soc, &[("soc", false)]),
+                group(ProfileKind::BatteryState, &[("battery_state", false)]),
+                group(
+                    ProfileKind::DieselState,
+                    &[("diesel_state", true), ("diesel_power", false)],
+                ),
+                group(ProfileKind::Power, &[("first", false), ("second", false)]),
+                group(ProfileKind::DieselState, &[("stale", true)]),
+            ],
+            max_age_seconds: 300,
+        })
+        .await
+        .unwrap();
+    assert_eq!(values[0].bands_seconds, [600.0, 1800.0, 1200.0, 0.0, 0.0]);
+    assert!((values[0].positive_hours - 56.6666666667).abs() < 1e-8);
+    assert_eq!(values[1].bands_seconds, [900.0, 1200.0, 900.0, 0.0, 0.0]);
+    assert_eq!(values[1].covered_seconds, 3000.0);
+    assert_eq!(values[2].state_seconds, 3600.0);
+    assert_eq!(values[2].running_seconds, 300.0);
+    assert_eq!(values[2].bands_seconds, [120.0, 0.0, 180.0, 0.0, 0.0]);
+    assert!((values[2].positive_hours * 3600.0 / values[2].covered_seconds - 38.0).abs() < 1e-8);
+    assert_eq!(values[3].covered_seconds, 0.0);
+    assert_eq!(values[4].state_seconds, 300.0);
+
+    let bucket = HistoryBucket {
+        start: start(),
+        end: start() + Duration::minutes(5),
+    };
+    let power = backend
+        .statistics_profiles(&ProfileRequest {
+            buckets: vec![bucket],
+            groups: vec![group(ProfileKind::Power, &[("power", false)])],
+            max_age_seconds: 300,
+        })
+        .await
+        .unwrap();
+    assert_eq!(power[0].covered_seconds, 300.0);
+    assert_eq!(
+        power[0].positive_hours * 3600.0 / power[0].covered_seconds,
+        80.0
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires HISSRV_TEST_DATABASE_URL pointing to a test PostgreSQL server"]
+async fn overview_counters_choose_one_source_per_day_and_keep_midnight_totals() {
+    use common::statistics_history::{CounterSource, EnergyRequest, HistoryBucket, HistoryCounter};
+    let backend = backend().await;
+    let midnight = start();
+    let from = midnight - Duration::minutes(5);
+    let until = midnight + Duration::minutes(5);
+    sqlx::query(
+        r#"
+        INSERT INTO history (time, redis_key, point_id, value)
+        SELECT $1::timestamptz + n * INTERVAL '1 minute', 'fixture', 'daily',
+               CASE WHEN n < 0 THEN 95 + (n + 5) * 1.25 WHEN n = 0 THEN 0 ELSE n * 1.6 END
+        FROM generate_series(-5, 5) AS m(n)
+    "#,
+    )
+    .bind(midnight)
+    .execute(&backend.pool)
+    .await
+    .unwrap();
+    let point = |point: &str, daily| HistoryCounter {
+        redis_key: "fixture".into(),
+        point_id: point.into(),
+        factor: 1.0,
+        daily,
+    };
+    let run = |buckets| {
+        let backend = &backend;
+        async move {
+            backend
+                .statistics_energy(&EnergyRequest {
+                    buckets,
+                    sources: vec![CounterSource {
+                        primary: point("missing", false),
+                        backup: Some(point("daily", true)),
+                    }],
+                    time_zone: "UTC".into(),
+                    query_end: until,
+                })
+                .await
+                .unwrap()
+        }
+    };
+    let split = run(vec![
+        HistoryBucket {
+            start: from,
+            end: midnight,
+        },
+        HistoryBucket {
+            start: midnight,
+            end: until,
+        },
+    ])
+    .await;
+    let combined = run(vec![HistoryBucket {
+        start: from,
+        end: until,
+    }])
+    .await;
+    assert!(
+        split
+            .iter()
+            .chain(&combined)
+            .all(|p| p.used_backup && !p.used_primary)
+    );
+    // 95 to 100 before midnight plus 8 after the verified reset.
+    assert_eq!(split.iter().map(|b| b.value.unwrap()).sum::<f64>(), 13.0);
+    assert_eq!(combined[0].value, Some(13.0));
 }

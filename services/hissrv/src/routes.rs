@@ -23,6 +23,9 @@ use crate::models::{
 use crate::state::AppState;
 use crate::storage::StorageBackend;
 use common::api_types::AppError;
+use common::statistics_history::{
+    EnergyRequest, EnergyResponse, HistoryBucket, ProfileKind, ProfileRequest, ProfileResponse,
+};
 
 // ============================================================================
 // Internal: lightweight connectivity probe (no schema init, no data write)
@@ -78,6 +81,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/hisApi/data/latest", get(query_latest))
         .route("/hisApi/data/range", get(data_range))
         .route("/hisApi/data/batch-query", post(batch_query))
+        .route("/hisApi/data/statistics-profile", post(statistics_profile))
+        .route("/hisApi/data/statistics-energy", post(statistics_energy))
         // Metadata
         .route("/hisApi/channels", get(list_channels))
         .route("/hisApi/metrics", get(metrics))
@@ -404,6 +409,96 @@ async fn query_latest(
             ))
         },
     }
+}
+
+fn valid_statistics_buckets(buckets: &[HistoryBucket]) -> bool {
+    !buckets.is_empty()
+        && buckets.len() <= MAX_BATCH_POINTS as usize
+        && buckets.iter().all(|b| b.start < b.end)
+        && buckets.windows(2).all(|pair| pair[0].end <= pair[1].start)
+}
+
+async fn statistics_energy(
+    State(state): State<Arc<AppState>>,
+    Json(request): Json<EnergyRequest>,
+) -> Result<Json<common::SuccessResponse<EnergyResponse>>, AppError> {
+    let valid_sources = !request.sources.is_empty()
+        && request.sources.len() <= 20
+        && request.sources.iter().all(|source| {
+            std::iter::once(&source.primary)
+                .chain(source.backup.iter())
+                .all(|point| {
+                    !point.redis_key.is_empty()
+                        && !point.point_id.is_empty()
+                        && point.factor.is_finite()
+                        && point.factor > 0.0
+                })
+        });
+    if !valid_sources
+        || !valid_statistics_buckets(&request.buckets)
+        || request.time_zone.is_empty()
+        || request.time_zone.len() > 64
+        || request
+            .buckets
+            .last()
+            .is_some_and(|b| b.end > request.query_end)
+    {
+        return Err(AppError::bad_request(
+            "Invalid statistics counter sources, buckets or time zone",
+        ));
+    }
+    let backend = state.storage.read().await.clone();
+    let energy = backend.statistics_energy(&request).await.map_err(|error| {
+        error!(%error, "Statistics energy query failed");
+        AppError::internal_error("Statistics history unavailable")
+    })?;
+    Ok(Json(common::SuccessResponse::new(EnergyResponse {
+        energy,
+    })))
+}
+
+async fn statistics_profile(
+    State(state): State<Arc<AppState>>,
+    Json(request): Json<ProfileRequest>,
+) -> Result<Json<common::SuccessResponse<ProfileResponse>>, AppError> {
+    let valid_groups = !request.groups.is_empty()
+        && request.groups.len() <= 20
+        && request.groups.iter().all(|group| {
+            let states = group.points.iter().filter(|p| p.state).count();
+            let size = group.points.len();
+            let valid_size = match group.kind {
+                ProfileKind::DieselState => states == 1 && (1..=2).contains(&size),
+                ProfileKind::BatteryState => states == 0 && size == 1,
+                _ => states == 0 && size > 0,
+            };
+            let mut seen = std::collections::HashSet::new();
+            valid_size
+                && group.points.iter().all(|p| {
+                    !p.redis_key.is_empty()
+                        && !p.point_id.is_empty()
+                        && p.factor.is_finite()
+                        && p.factor > 0.0
+                        && seen.insert((&p.redis_key, &p.point_id))
+                        && (!p.state || p.factor == 1.0)
+                })
+        });
+    if !valid_statistics_buckets(&request.buckets) || !valid_groups || request.max_age_seconds == 0
+    {
+        return Err(AppError::bad_request(
+            "Invalid statistics buckets, groups or sample age",
+        ));
+    }
+    let backend = state.storage.read().await.clone();
+    let profiles = backend
+        .statistics_profiles(&request)
+        .await
+        .map_err(|error| {
+            error!(%error, "Statistics profile query failed");
+            AppError::internal_error("Statistics history unavailable")
+        })?;
+    Ok(Json(common::SuccessResponse::new(ProfileResponse {
+        profiles,
+    })))
 }
 
 /// Batch range query – fetch multiple (redis_key, point_id) series in one request.

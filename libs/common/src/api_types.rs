@@ -72,6 +72,55 @@ pub struct ErrorInfo {
     /// Field-specific errors for validation
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub field_errors: HashMap<String, Vec<String>>,
+    /// Saved configuration that prevents the requested deletion.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub references: Vec<ConfigReference>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ReferencedConfig {
+    Channel {
+        channel_id: u32,
+    },
+    ChannelPoint {
+        channel_id: u32,
+        point_type: String,
+        point_id: u32,
+    },
+    Instance {
+        instance_id: u32,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct ConfigReference {
+    pub module: String,
+    pub config_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub config_name: Option<String>,
+    pub location: String,
+    pub target: ReferencedConfig,
+}
+
+impl ConfigReference {
+    pub fn new(
+        module: &str,
+        config_id: impl ToString,
+        config_name: Option<String>,
+        location: impl Into<String>,
+        target: ReferencedConfig,
+    ) -> Self {
+        Self {
+            module: module.into(),
+            config_id: config_id.to_string(),
+            config_name,
+            location: location.into(),
+            target,
+        }
+    }
 }
 
 impl ErrorInfo {
@@ -83,6 +132,7 @@ impl ErrorInfo {
             details: None,
             suggestion: None,
             field_errors: HashMap::new(),
+            references: Vec::new(),
         }
     }
 
@@ -174,6 +224,15 @@ impl AppError {
             status: StatusCode::CONFLICT,
             error: ErrorInfo::new(message).with_code(409),
         }
+    }
+
+    pub fn referenced_configuration(references: Vec<ConfigReference>) -> Self {
+        let mut error = Self::conflict(format!(
+            "Configuration is in use ({} references). Remove the references before deleting.",
+            references.len()
+        ));
+        error.error.references = references;
+        error
     }
 
     /// Create a 500 Internal Server Error

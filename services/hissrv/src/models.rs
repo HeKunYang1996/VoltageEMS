@@ -12,6 +12,8 @@ mod batch_query_tests;
 #[derive(Debug, Clone)]
 pub struct DataPoint {
     pub time: DateTime<Utc>,
+    /// Source point timestamp when the collector can read the timestamp sidecar.
+    pub source_time: Option<DateTime<Utc>>,
     /// Redis key, e.g. `inst:1:M`
     pub redis_key: String,
     /// Field name inside the hash, e.g. `"42"`
@@ -106,6 +108,9 @@ pub enum IntervalAggregation {
     #[default]
     Last,
     Max,
+    Min,
+    ComparisonLast,
+    TimeWeightedMean,
     Counter,
     Profile,
     SocProfile,
@@ -162,6 +167,8 @@ pub struct SeriesSummary {
     pub maximum: f64,
     pub maximum_time: String,
     pub average: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sample_average: Option<f64>,
 }
 
 /// Query result for one (redis_key, point_id) series.

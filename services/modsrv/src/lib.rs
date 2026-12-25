@@ -51,6 +51,7 @@ pub mod cleanup_provider;
 pub mod dto;
 pub mod error;
 pub mod instance_manager;
+mod instance_references;
 // Extension impl blocks for InstanceManager (split for maintainability)
 mod instance_data;
 mod instance_redis_sync;

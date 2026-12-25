@@ -6,6 +6,10 @@
 //! Templates capture a channel's complete point definitions and protocol mappings
 //! as JSON snapshots, enabling "save once → apply many" workflows.
 
+use crate::api::handlers::deletion_guard::{
+    POINT_TABLES, check_channel_references, existing_channel_points,
+};
+use crate::api::handlers::point_handlers::{clear_point_cache, delete_point};
 use crate::api::routes::AppState;
 use crate::dto::{
     AppError, ApplyTemplateReq, CreateTemplateFromChannelReq, CreateTemplateReq, PointCounts,
@@ -17,6 +21,7 @@ use axum::{
     response::Json,
 };
 use serde_json::json;
+use std::collections::HashSet;
 use voltage_rtdb::Rtdb;
 
 // ============================================================================
@@ -796,6 +801,7 @@ pub async fn delete_template<R: Rtdb>(
             })
         ),
         (status = 404, description = "Template or channel not found"),
+        (status = 409, description = "A point to remove is referenced by saved configuration"),
         (status = 400, description = "Protocol mismatch between template and channel")
     ),
     tag = "templates"
@@ -805,13 +811,19 @@ pub async fn apply_template<R: Rtdb + 'static>(
     State(state): State<AppState<R>>,
     Json(req): Json<ApplyTemplateReq>,
 ) -> Result<Json<SuccessResponse<serde_json::Value>>, AppError> {
+    let mut tx = state
+        .sqlite_pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|e| AppError::internal_error(format!("Transaction start: {e}")))?;
+
     // 1. Load template
     let tpl_row: Option<(String, String, String)> = sqlx::query_as(
         "SELECT protocol, points_snapshot, mappings_snapshot \
          FROM channel_templates WHERE template_id = ?",
     )
     .bind(template_id)
-    .fetch_optional(&state.sqlite_pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|e| {
         tracing::error!("Load template: {}", e);
@@ -829,7 +841,7 @@ pub async fn apply_template<R: Rtdb + 'static>(
     let ch_row: Option<(String,)> =
         sqlx::query_as("SELECT protocol FROM channels WHERE channel_id = ?")
             .bind(channel_id as i64)
-            .fetch_optional(&state.sqlite_pool)
+            .fetch_optional(&mut *tx)
             .await
             .map_err(|e| {
                 tracing::error!("Ch check: {}", e);
@@ -868,45 +880,43 @@ pub async fn apply_template<R: Rtdb + 'static>(
             AppError::internal_error("Template data is corrupted")
         })?;
 
-    // 3. Apply in a transaction
-    let mut tx = state
-        .sqlite_pool
-        .begin()
-        .await
-        .map_err(|e| AppError::internal_error(format!("Transaction start: {}", e)))?;
-
-    // Table names are from a compile-time constant array, not user input
-    let tables = [
-        ("telemetry", "telemetry_points"),
-        ("signal", "signal_points"),
-        ("control", "control_points"),
-        ("adjustment", "adjustment_points"),
-    ];
-
-    // 3a. Clear existing points if requested
-    if req.clear_existing {
-        for (_, table) in &tables {
-            sqlx::query(&format!("DELETE FROM {} WHERE channel_id = ?", table))
-                .bind(channel_id as i64)
-                .execute(&mut *tx)
-                .await
-                .map_err(|e| AppError::internal_error(format!("Clear {}: {}", table, e)))?;
+    // Preserve point identity for keys present in both sets. The upsert below
+    // updates them without firing SQLite's routing cleanup triggers.
+    let removed = if req.clear_existing {
+        let mut removed = existing_channel_points(&mut tx, channel_id).await?;
+        for (kind, key, _) in POINT_TABLES {
+            let template_ids: HashSet<_> = points_snapshot[key]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|point| point["point_id"].as_i64().unwrap_or(0))
+                .collect();
+            removed.retain(|(point_kind, id)| {
+                *point_kind != kind || !template_ids.contains(&i64::from(*id))
+            });
         }
-    }
+        check_channel_references(&mut tx, channel_id, Some(&removed)).await?;
+        for &(kind, point_id) in &removed {
+            delete_point(&mut tx, channel_id, kind, point_id).await?;
+        }
+        removed
+    } else {
+        HashSet::new()
+    };
 
     // 3b. Insert points and mappings from template
     let mut total_inserted = 0usize;
 
-    for (key, table) in &tables {
+    for (_, key, table) in POINT_TABLES {
         let points = points_snapshot
-            .get(*key)
+            .get(key)
             .and_then(|v| v.as_array())
             .cloned()
             .unwrap_or_default();
 
         // Build a lookup map for mappings: point_id → protocol_data
         let mappings_map: std::collections::HashMap<i64, serde_json::Value> = mappings_snapshot
-            .get(*key)
+            .get(key)
             .and_then(|v| v.as_array())
             .map(|arr| {
                 arr.iter()
@@ -921,7 +931,7 @@ pub async fn apply_template<R: Rtdb + 'static>(
 
         // Use ON CONFLICT DO UPDATE instead of INSERT OR REPLACE to avoid
         // triggering AFTER DELETE cascade triggers on routing tables
-        let is_signal = *table == "signal_points";
+        let is_signal = table == "signal_points";
         let upsert_sql = if is_signal {
             // signal_points has extra `normal_state` column
             format!(
@@ -1043,6 +1053,10 @@ pub async fn apply_template<R: Rtdb + 'static>(
     tx.commit()
         .await
         .map_err(|e| AppError::internal_error(format!("Commit: {}", e)))?;
+
+    for (kind, point_id) in removed {
+        clear_point_cache(&state, channel_id, kind, point_id).await;
+    }
 
     tracing::info!(
         "Template {} applied to channel {} ({} points)",

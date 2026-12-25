@@ -301,6 +301,9 @@ pub struct EventQueryParams {
     pub end_time: Option<i64>,
     /// Exclusive end, in Unix seconds, for Overview drill-downs.
     pub end_time_exclusive: Option<i64>,
+    /// Return one row per Overview episode, including active alarms.
+    #[serde(default)]
+    pub overview: bool,
     /// Historical incarnation reported by the Overview ranking for this channel ID.
     pub device_version: Option<String>,
     /// Page number (1-based; takes priority over skip when set)

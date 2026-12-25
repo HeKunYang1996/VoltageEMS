@@ -135,6 +135,17 @@ pub async fn create_instance_routing(
         },
     }
 
+    let mut tx = state
+        .instance_manager
+        .pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await?;
+    if routing.channel_id.is_some() {
+        let errors = routing_batch::routing_errors(&mut tx, &routing).await?;
+        if !errors.is_empty() {
+            return Err(ModSrvError::InvalidRouting(errors.join(", ")));
+        }
+    }
     // Insert into database based on routing type (M or A)
     let insert_result = match routing_type {
         PointType::Measurement => {
@@ -152,7 +163,7 @@ pub async fn create_instance_routing(
             .bind(routing.four_remote.map(|fr| fr.as_str()))
             .bind(routing.channel_point_id)
             .bind(routing.point_id)
-            .execute(&state.instance_manager.pool)
+            .execute(&mut *tx)
             .await
         },
         PointType::Action => {
@@ -170,7 +181,7 @@ pub async fn create_instance_routing(
             .bind(routing.channel_id)
             .bind(routing.four_remote.map(|fr| fr.as_str()))
             .bind(routing.channel_point_id)
-            .execute(&state.instance_manager.pool)
+            .execute(&mut *tx)
             .await
         },
     };
@@ -182,6 +193,8 @@ pub async fn create_instance_routing(
             e
         )));
     }
+
+    tx.commit().await?;
 
     state
         .instance_manager
@@ -249,142 +262,49 @@ async fn update_legacy_routing(
     id: u32,
     routings: Vec<RoutingRequest>,
 ) -> Result<Json<SuccessResponse<serde_json::Value>>, ModSrvError> {
-    // Begin transaction
-    let mut tx = match state.instance_manager.pool.begin().await {
-        Ok(tx) => tx,
-        Err(e) => {
-            return Err(ModSrvError::InternalError(format!(
-                "Failed to start transaction: {}",
-                e
-            )));
-        },
-    };
-
-    // Get instance name for validation
-    let instance = match state.instance_manager.get_instance(id).await {
-        Ok(inst) => inst,
-        Err(e) => {
-            if let Err(rb_err) = tx.rollback().await {
-                tracing::error!("Transaction rollback failed: {}", rb_err);
-            }
-            return Err(ModSrvError::InternalError(format!(
-                "Failed to get instance: {}",
-                e
-            )));
-        },
-    };
-    let instance_name = &instance.core.instance_name;
-
-    // Insert new routings
-    let mut success_count = 0;
-    let mut errors = Vec::new();
-    // Defer Redis cleanup until tx.commit() — if the transaction rolls back,
-    // we would otherwise have deleted Redis fields whose SQL row was restored,
-    // leaving consumers blind until the next routing reload.
-    let mut pending_unbinds: Vec<(PointType, u32)> = Vec::new();
-
+    let mut tx = state
+        .instance_manager
+        .pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await?;
+    let product_name: String =
+        sqlx::query_scalar("SELECT product_name FROM instances WHERE instance_id = ?")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or_else(|| ModSrvError::InstanceNotFound(id.to_string()))?;
+    let mut pending_unbinds = Vec::new();
+    let count = routings.len();
     for routing in routings {
-        // Get routing type from request (explicit M/A specification)
-        let routing_type = routing.point_type;
-
-        // Handle unbind routing: when channel_id is None, DELETE instead of UPSERT
-        // This supports: null, "", or omitted field → None → DELETE
         if routing.channel_id.is_none() {
-            let result = write_routing(&mut tx, id, &routing).await;
-
-            match result {
-                Ok(_) => {
-                    success_count += 1;
-                    pending_unbinds.push((routing_type, routing.point_id));
-                    tracing::debug!(
-                        instance_id = id,
-                        point_id = routing.point_id,
-                        routing_type = ?routing_type,
-                        "Routing unbind queued (Redis cleanup after commit)"
-                    );
-                },
-                Err(e) => {
-                    errors.push(format!(
-                        "Failed to delete routing for point {}: {}",
-                        routing.point_id, e
-                    ));
-                },
+            pending_unbinds.push((routing.point_type, routing.point_id));
+        } else {
+            let product = state
+                .instance_manager
+                .product_loader()
+                .get_product(&product_name)
+                .map_err(|e| ModSrvError::InvalidData(e.to_string()))?;
+            if routing_batch::point_definition(&product, routing.point_type, routing.point_id)
+                .is_none()
+            {
+                return Err(ModSrvError::InvalidData(format!(
+                    "Point {}{} is not defined by product {product_name}",
+                    routing.point_type.as_str(),
+                    routing.point_id
+                )));
             }
-            continue;
+            let errors = routing_batch::routing_errors(&mut tx, &routing).await?;
+            if !errors.is_empty() {
+                return Err(ModSrvError::InvalidRouting(errors.join(", ")));
+            }
         }
-
-        // Validate based on routing type (determined by point_id, not four_remote)
-        let validation_result = match routing_type {
-            PointType::Measurement => {
-                let routing_row = MeasurementRoutingRow {
-                    channel_id: routing.channel_id,
-                    channel_type: routing.four_remote,
-                    channel_point_id: routing.channel_point_id,
-                    measurement_id: routing.point_id,
-                };
-                state
-                    .instance_manager
-                    .validate_measurement_routing(&routing_row, instance_name)
-                    .await
-            },
-            PointType::Action => {
-                let routing_row = ActionRoutingRow {
-                    action_id: routing.point_id,
-                    channel_id: routing.channel_id,
-                    channel_type: routing.four_remote,
-                    channel_point_id: routing.channel_point_id,
-                };
-                state
-                    .instance_manager
-                    .validate_action_routing(&routing_row, instance_name)
-                    .await
-            },
-        };
-
-        match validation_result {
-            Ok(validation) => {
-                if !validation.is_valid {
-                    errors.extend(validation.errors);
-                    continue;
-                }
-            },
-            Err(e) => {
-                errors.push(e.to_string());
-                continue;
-            },
-        }
-
-        let result = write_routing(&mut tx, id, &routing).await;
-
-        if result.is_ok() {
-            success_count += 1;
-        } else if let Err(e) = result {
-            errors.push(e.to_string());
-        }
+        write_routing(&mut tx, id, &routing).await?;
     }
-
-    if errors.is_empty() {
-        if let Err(e) = tx.commit().await {
-            return Err(ModSrvError::InternalError(format!(
-                "Failed to commit transaction: {}",
-                e
-            )));
-        }
-
-        refresh_after_routing_update(state, id, pending_unbinds).await?;
-
-        Ok(Json(SuccessResponse::new(json!({
-            "message": format!("Updated {} routings", success_count)
-        }))))
-    } else {
-        if let Err(rb_err) = tx.rollback().await {
-            tracing::error!("Transaction rollback failed: {}", rb_err);
-        }
-        Err(ModSrvError::InvalidData(format!(
-            "Update failed: {:?}",
-            errors
-        )))
-    }
+    tx.commit().await?;
+    refresh_after_routing_update(state, id, pending_unbinds).await?;
+    Ok(Json(SuccessResponse::new(json!({
+        "message": format!("Updated {count} routings")
+    }))))
 }
 
 pub(super) async fn write_routing(

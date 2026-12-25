@@ -125,29 +125,43 @@ pub async fn update_point(
     State(state): State<Arc<AppState>>,
     Path(point_id): Path<i64>,
     Json(body): Json<CalculatedPointUpdate>,
-) -> impl IntoResponse {
-    // Check existence
-    match db::get_calculated_point_by_id(&state.db, point_id).await {
-        Ok(None) => {
-            return (
-                StatusCode::NOT_FOUND,
-                Json(json!({"success": false, "message": format!("Calculated point ID {} not found", point_id)})),
-            )
-                .into_response();
-        },
-        Err(e) => {
-            error!("DB error: {}", e);
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"success": false, "message": "Internal server error"})),
-            )
-                .into_response();
-        },
-        _ => {},
+) -> Result<Json<serde_json::Value>, common::AppError> {
+    use common::AppError;
+    use common::config_references::{binding_target_exists, formula_points};
+
+    let mut tx = state
+        .db
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|e| AppError::internal_error(format!("Transaction start: {e}")))?;
+    let current = db::get_calculated_point_by_id(&mut *tx, point_id)
+        .await?
+        .ok_or_else(|| AppError::not_found(format!("Calculated point ID {point_id} not found")))?;
+
+    if let Some(formula) = body.formula.as_deref() {
+        let previous: std::collections::HashSet<_> =
+            formula_points(current.formula.as_deref().unwrap_or_default()).collect();
+        for (service, device, kind, point) in formula_points(formula) {
+            if !previous.contains(&(service, device, kind, point))
+                && !binding_target_exists(
+                    &mut tx,
+                    service,
+                    i64::from(device),
+                    kind,
+                    i64::from(point),
+                )
+                .await
+                .map_err(|e| AppError::internal_error(format!("Check homepage reference: {e}")))?
+            {
+                return Err(AppError::bad_request(format!(
+                    "Homepage formula references missing point {service}:{device}:{kind}:{point}"
+                )));
+            }
+        }
     }
 
-    match db::update_calculated_point(
-        &state.db,
+    db::update_calculated_point(
+        &mut *tx,
         point_id,
         body.name.as_deref(),
         body.formula.as_deref(),
@@ -155,30 +169,19 @@ pub async fn update_point(
         body.imgurl.as_deref(),
         body.description.as_deref(),
     )
-    .await
-    {
-        Ok(_) => match db::get_calculated_point_by_id(&state.db, point_id).await {
-            Ok(Some(updated)) => Json(json!({
-                "success": true,
-                "message": "Calculated point updated",
-                "data": updated,
-            }))
-            .into_response(),
-            _ => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"success": false, "message": "Internal server error"})),
-            )
-                .into_response(),
-        },
-        Err(e) => {
-            error!("Update point error: {}", e);
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"success": false, "message": "Internal server error"})),
-            )
-                .into_response()
-        },
-    }
+    .await?;
+    let updated = db::get_calculated_point_by_id(&mut *tx, point_id)
+        .await?
+        .ok_or_else(|| AppError::not_found(format!("Calculated point ID {point_id} not found")))?;
+    tx.commit()
+        .await
+        .map_err(|e| AppError::internal_error(format!("Commit homepage point: {e}")))?;
+
+    Ok(Json(json!({
+        "success": true,
+        "message": "Calculated point updated",
+        "data": updated,
+    })))
 }
 
 // ── POST /api/v1/homepage/reset ───────────────────────────────────────────────
